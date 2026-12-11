@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
+import { Dashboard, ProjectPage } from './Projects';
 
 const App = lazy(() => import('./App').then(({ App }) => ({ default: App })));
 
@@ -57,12 +58,19 @@ export function WorkspaceSession() {
     return <main className="session-status"><p role="alert">Could not open the workspace.</p>
       <button className="secondary-button" onClick={() => setAttempt(attempt + 1)}>Try again</button></main>;
   }
-  const loading = <main className="session-status" role="status">Opening workspace…</main>;
+  const path = window.location.pathname.replace(/\/+$/, '') || '/';
+  const loading = <main className="session-status" role="status">Opening {path === '/prototype' ? 'workspace' : 'projects'}…</main>;
   if (!session) return loading;
+  const props = { member: session.member, csrfToken: session.csrf_token };
+
+  if (path === '/' || path === '/index.html') return <Dashboard key={session.member.id} {...props} />;
+  if (path.startsWith('/projects/')) {
+    return <ProjectPage key={session.member.id} id={path.split('/')[2]} {...props} />;
+  }
 
   return (
     <Suspense fallback={loading}>
-      <App key={session.member.id} member={session.member} csrfToken={session.csrf_token} />
+      <App key={session.member.id} {...props} />
     </Suspense>
   );
 }

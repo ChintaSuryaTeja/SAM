@@ -9,7 +9,7 @@ test.beforeEach(async ({ page, baseURL }) => {
 });
 
 test('edits custom canvas cards and restores them after reload', async ({ page }) => {
-  await page.goto('/');
+  await page.goto('/prototype');
   const checklist = page.getByRole('article', { name: 'Checklist' });
   const item = checklist.getByRole('textbox', { name: 'Checklist item 1' });
   const completed = checklist.getByRole('checkbox', { name: 'Complete item 1' });
@@ -32,7 +32,7 @@ test('edits custom canvas cards and restores them after reload', async ({ page }
 
 test('copies custom cards through Excalidraw and keeps edits and PDF origins independent', async ({ page, context }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
-  await page.goto('/');
+  await page.goto('/prototype');
   const notes = page.getByRole('article', { name: 'Checklist' });
   const item = notes.getByRole('textbox', { name: 'Checklist item 1' });
   const card = page.getByRole('article', { name: 'PDF quote' });
@@ -69,7 +69,7 @@ test('copies custom cards through Excalidraw and keeps edits and PDF origins ind
 });
 
 test('creates a linked card from the PDF text layer', async ({ page }) => {
-  await page.goto('/');
+  await page.goto('/prototype');
   const pdf = page.getByRole('complementary', { name: 'Reference PDF' });
   await page.getByRole('tab', { name: 'Features' }).click();
   await pdf.getByRole('button', { name: 'Next page' }).click();
@@ -91,7 +91,7 @@ test('creates a linked card from the PDF text layer', async ({ page }) => {
 });
 
 test('moves an editable checklist with the native canvas selection', async ({ page }) => {
-  await page.goto('/');
+  await page.goto('/prototype');
   await page.getByRole('tab', { name: 'Architecture' }).click();
   await page.getByRole('button', { name: 'Checklist', exact: true }).click();
   const card = page.getByRole('article', { name: 'Checklist' });

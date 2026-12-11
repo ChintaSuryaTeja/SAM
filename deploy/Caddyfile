@@ -5,5 +5,12 @@
 	request_body /api/auth/login {
 		max_size 16KB
 	}
+	@projectUpload {
+		method POST
+		path /api/projects
+	}
+	request_body @projectUpload {
+		max_size 52494336
+	}
 	reverse_proxy api:8000
 }

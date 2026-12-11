@@ -1,6 +1,8 @@
 import os
 from collections.abc import Generator
 from contextlib import contextmanager
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 import uvicorn
@@ -32,21 +34,26 @@ def migrated_test_schema(origin: str) -> Generator[Settings]:
         )
     schema = f"verify_{uuid4().hex}"
     test_url = url.update_query_dict({"options": f"-csearch_path={schema}"})
-    settings = Settings(test_url.render_as_string(hide_password=False), origin)
     admin = create_engine(url, hide_parameters=True)
     engine = create_engine(test_url, hide_parameters=True)
     with admin.begin() as connection:
         connection.execute(text(f'CREATE SCHEMA "{schema}"'))
     previous = os.environ.get("SAM_DATABASE_URL")
     try:
-        os.environ["SAM_DATABASE_URL"] = settings.database_url
+        os.environ["SAM_DATABASE_URL"] = test_url.render_as_string(hide_password=False)
         command.upgrade(Config("alembic.ini"), "head")
-        with Session(engine) as db, db.begin():
-            for email, name, color in TEST_MEMBERS:
-                member = add_member(db, email, name, color, TEST_PASSWORD)
-                if email == TEST_MEMBERS[0][0]:
-                    seed_samples(db, settings, member)
-        yield settings
+        with TemporaryDirectory(prefix="sam-test-uploads-") as upload_dir:
+            settings = Settings(
+                test_url.render_as_string(hide_password=False),
+                origin,
+                upload_dir=Path(upload_dir),
+            )
+            with Session(engine) as db, db.begin():
+                for email, name, color in TEST_MEMBERS:
+                    member = add_member(db, email, name, color, TEST_PASSWORD)
+                    if email == TEST_MEMBERS[0][0]:
+                        seed_samples(db, settings, member)
+            yield settings
     finally:
         if previous is None:
             os.environ.pop("SAM_DATABASE_URL", None)

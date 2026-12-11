@@ -9,8 +9,10 @@ function protectDevPages(): Plugin {
     name: 'sam-dev-page-guard',
     configureServer(server) {
       server.middlewares.use(async (request, response, next) => {
-        const path = new URL(request.url ?? '/', 'http://127.0.0.1').pathname;
-        if (path !== '/' && path !== '/sign-in' && path !== '/index.html') return next();
+        const path = new URL(request.url ?? '/', 'http://127.0.0.1').pathname.replace(/\/+$/, '') || '/';
+        if (!['/', '/sign-in', '/index.html', '/prototype', '/projects'].includes(path) && !path.startsWith('/projects/')) {
+          return next();
+        }
         try {
           const check = await fetch(`${api}/api/auth/session`, {
             headers: { Cookie: request.headers.cookie ?? '' },

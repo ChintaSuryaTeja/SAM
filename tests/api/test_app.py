@@ -1,22 +1,35 @@
+from asyncio import gather
 from collections.abc import Iterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from io import BytesIO
 from pathlib import Path
 from unittest.mock import Mock
+from uuid import uuid4
 
 import httpx
 import pytest
 from botocore.response import StreamingBody
-from botocore.stub import Stubber
+from botocore.stub import ANY, Stubber
+from PIL import Image
+from pypdf import PdfWriter
 from sqlalchemy import create_engine, select, update
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from sam_api.auth import LOGIN_ATTEMPTS, digest
-from sam_api.database import LoginSession, Member, StoredFile
-from sam_api.files import r2_client
+from sam_api.database import (
+    LoginSession,
+    Member,
+    PendingUpload,
+    Project,
+    ProjectTab,
+    StoredFile,
+)
+from sam_api.files import SAMPLE_FOLDER, UploadStorage, r2_client
 from sam_api.main import create_app
 from sam_api.manage import revoke_sessions
+from sam_api.projects import clean_uploads
 from sam_api.settings import Settings
 from tests.support import TEST_MEMBERS, TEST_PASSWORD, migrated_test_schema
 
@@ -76,6 +89,7 @@ async def test_public_page_and_protected_routes(
             PDF,
             IMAGE,
             "/api/prototype/field-notes.pdf",
+            "/api/projects",
             "/api/files/missing",
         ):
             assert (await client.get(path)).status_code == 401
@@ -252,3 +266,273 @@ async def test_r2_file_requests_are_authorized_before_storage(
             assert result.headers["content-length"] == "24"
             stub.assert_no_pending_responses()
     storage.close()
+
+
+async def mutation_headers(
+    client: httpx.AsyncClient, email: str = TEST_MEMBERS[0][0]
+) -> dict[str, str]:
+    assert (await log_in(client, email)).status_code == 204
+    return {
+        "Origin": ORIGIN,
+        "X-SAM-CSRF": (await client.get(SESSION)).json()["csrf_token"],
+    }
+
+
+def project_form(name: str = "Field guide 100%") -> dict[str, str]:
+    return {
+        "name": name,
+        "problem_statement": "How can the team find its notes?",
+        "request_id": str(uuid4()),
+    }
+
+
+def assert_failed_upload_is_private(db: Session, folder: Path) -> None:
+    assert db.scalars(select(Project)).all() == []
+    assert db.scalars(select(ProjectTab)).all() == []
+    assert (
+        db.scalars(
+            select(StoredFile).where(StoredFile.object_key.startswith("projects/"))
+        ).all()
+        == []
+    )
+    assert list(folder.rglob("*.pdf")) == []
+
+
+@pytest.mark.anyio
+async def test_project_creation_sharing_search_and_archiving(
+    settings: Settings, tmp_path: Path
+) -> None:
+    (tmp_path / "index.html").write_text("SAM project shell", encoding="utf-8")
+    config = replace(settings, dist=tmp_path)
+    path = "/api/projects"
+    form = project_form()
+    source = (SAMPLE_FOLDER / "field-notes.pdf").read_bytes()
+    files = {"pdf": ("field-notes.pdf", source, "application/pdf")}
+    async with (
+        browser(config) as founder,
+        browser(config) as teammate,
+        browser(config) as visitor,
+    ):
+        assert (await visitor.post(path, data=form, files=files)).status_code == 401
+        headers = await mutation_headers(founder)
+        rejected = await founder.post(
+            path, data=form, files=files, headers={"Origin": ORIGIN}
+        )
+        assert rejected.status_code == 403
+        first, retry = await gather(
+            *(
+                founder.post(path, data=form, files=files, headers=headers)
+                for _ in range(2)
+            )
+        )
+        assert sorted((first.status_code, retry.status_code)) == [200, 201]
+        detail = first.json()
+        assert retry.json() == detail
+        assert detail["last_editor"]["display_name"] == "Founder One"
+        assert [tab["name"] for tab in detail["tabs"]] == [
+            "Research notes",
+            "Ideas",
+            "Features",
+            "Architecture",
+        ]
+        assert len({tab["id"] for tab in detail["tabs"]}) == 4
+        pdf_url = detail["pdf_url"]
+        page_url = f"/projects/{detail['id']}"
+        assert (await founder.get(page_url)).text == "SAM project shell"
+        assert (await visitor.get(page_url)).headers["location"] == "/sign-in"
+        assert (await visitor.head(pdf_url)).status_code == 401
+        assert (await visitor.get(path + "/" + detail["id"])).status_code == 401
+        assert len(list(config.upload_dir.rglob("*.pdf"))) == 1
+        assert (
+            await founder.post(
+                path, data={**form, "name": "Different"}, files=files, headers=headers
+            )
+        ).status_code == 409
+
+        teammate_headers = await mutation_headers(teammate, TEST_MEMBERS[1][0])
+        assert len((await teammate.get(path, params={"q": "  fIeLd  "})).json()) == 1
+        assert (await teammate.get(path, params={"q": "%"})).json()[0]["id"] == detail[
+            "id"
+        ]
+        assert (await teammate.get(path, params={"q": "_"})).json() == []
+        partial = await teammate.get(pdf_url, headers={"Range": "bytes=0-7"})
+        assert partial.status_code == 206 and partial.content == source[:8]
+        assert (await teammate.head(pdf_url)).headers[
+            "content-type"
+        ] == "application/pdf"
+        archive_path = f"{path}/{detail['id']}/archive"
+        assert (
+            await teammate.post(archive_path, headers={"Origin": ORIGIN})
+        ).status_code == 403
+        assert (
+            await teammate.post(archive_path, headers=teammate_headers)
+        ).status_code == 204
+        assert (await founder.post(archive_path, headers=headers)).status_code == 204
+        assert (await founder.get(path, params={"q": "field"})).json() == []
+        archived = (await founder.get(f"{path}/{detail['id']}")).json()
+        assert archived["archived_at"] is not None
+        assert archived["last_editor"]["display_name"] == "Founder Two"
+        assert (await founder.get(pdf_url)).content == source
+
+
+@pytest.mark.anyio
+async def test_pdf_validation_and_image_only_documents(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    locked = BytesIO()
+    writer = PdfWriter()
+    writer.add_blank_page(width=100, height=100)
+    writer.encrypt("test-password")
+    writer.write(locked)
+    image_pdf = BytesIO()
+    Image.new("RGB", (50, 50), "white").save(image_pdf, "PDF")
+
+    async with browser(settings) as client:
+        headers = await mutation_headers(client)
+        path = "/api/projects"
+        form = project_form()
+        assert (
+            await client.post(
+                path,
+                files={key: (None, value) for key, value in form.items()},
+                headers=headers,
+            )
+        ).status_code == 422
+        for data in (b"", b"%PDF-1.7\ninvalid", locked.getvalue()):
+            rejected = await client.post(
+                path,
+                data=form,
+                files={"pdf": ("sample.pdf", data, "application/pdf")},
+                headers=headers,
+            )
+            assert rejected.status_code == 422
+        with monkeypatch.context() as patch:
+            patch.setattr("sam_api.projects.MAX_PDF_BYTES", 500)
+            oversized = await client.post(
+                path,
+                data=form,
+                files={"pdf": ("sample.pdf", b"0" * 1000)},
+                headers=headers,
+            )
+            assert oversized.status_code == 413
+            oversized_request = await client.post(
+                path,
+                data=form,
+                files={"pdf": ("sample.pdf", b"0" * 70000)},
+                headers=headers,
+            )
+            assert oversized_request.status_code == 413
+        assert (await client.get(path)).json() == []
+        assert list(settings.upload_dir.rglob("*.pdf")) == []
+
+        created = await client.post(
+            path,
+            data=form,
+            files={
+                "pdf": ("scan.pdf", image_pdf.getvalue(), "application/octet-stream")
+            },
+            headers=headers,
+        )
+        assert created.status_code == 201
+        assert created.json()["pdf_title"] == "scan.pdf"
+
+
+@pytest.mark.anyio
+async def test_database_failure_removes_uploaded_bytes(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = (SAMPLE_FOLDER / "field-notes.pdf").read_bytes()
+    files = {"pdf": ("field-notes.pdf", source, "application/pdf")}
+    async with browser(settings) as client:
+        headers = await mutation_headers(client)
+        with monkeypatch.context() as patch:
+
+            def fail_after_upload(_: Session, __: object) -> None:
+                assert len(list(settings.upload_dir.rglob("*.pdf"))) == 1
+                raise SQLAlchemyError("Simulate database failure after writing the PDF")
+
+            patch.setattr("sam_api.projects.project_detail", fail_after_upload)
+            result = await client.post(
+                "/api/projects", data=project_form(), files=files, headers=headers
+            )
+            assert result.status_code == 503
+    engine = create_engine(settings.database_url)
+    with Session(engine) as db:
+        assert_failed_upload_is_private(db, settings.upload_dir)
+        assert db.scalars(select(PendingUpload)).all() == []
+    engine.dispose()
+
+
+@pytest.mark.anyio
+async def test_r2_upload_and_cleanup_retry(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = replace(
+        settings, r2_bucket="sam-test", r2_endpoint="https://r2.example.test"
+    )
+    assert config.r2_endpoint is not None
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "stub-key")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "stub-secret")
+    storage = r2_client(config.r2_endpoint)
+    monkeypatch.setattr("sam_api.main.r2_client", Mock(return_value=storage))
+    put = {
+        "Bucket": "sam-test",
+        "Key": ANY,
+        "Body": ANY,
+        "ContentType": "application/pdf",
+    }
+    source = (SAMPLE_FOLDER / "field-notes.pdf").read_bytes()
+    files = {"pdf": ("field-notes.pdf", source, "application/pdf")}
+    engine = create_engine(settings.database_url)
+    with Stubber(storage) as stub:
+        stub.add_client_error(
+            "put_object", "AccessDenied", http_status_code=403, expected_params=put
+        )
+        stub.add_client_error(
+            "delete_object",
+            "ServiceUnavailable",
+            http_status_code=503,
+            expected_params={"Bucket": "sam-test", "Key": ANY},
+        )
+        async with browser(config) as client:
+            headers = await mutation_headers(client)
+            failed = await client.post(
+                "/api/projects", data=project_form(), files=files, headers=headers
+            )
+            assert failed.status_code == 502
+            with Session(engine) as db, db.begin():
+                assert_failed_upload_is_private(db, settings.upload_dir)
+                pending = db.scalars(select(PendingUpload)).one()
+                key = pending.object_key
+                pending.cleanup_after = datetime.now(UTC) - timedelta(seconds=1)
+            stub.add_response("delete_object", {}, {"Bucket": "sam-test", "Key": key})
+            with Session(engine) as db:
+                clean_uploads(
+                    db, UploadStorage(config.upload_dir, storage, config.r2_bucket)
+                )
+                assert db.scalars(select(PendingUpload)).all() == []
+
+            stub.add_response("put_object", {}, put)
+            created = await client.post(
+                "/api/projects", data=project_form(), files=files, headers=headers
+            )
+            assert created.status_code == 201
+            with Session(engine) as db:
+                record = db.scalars(
+                    select(StoredFile).where(
+                        StoredFile.object_key.startswith("projects/")
+                    )
+                ).one()
+                assert db.scalars(select(PendingUpload)).all() == []
+            stub.add_response(
+                "get_object",
+                {
+                    "Body": StreamingBody(BytesIO(source), len(source)),
+                    "ContentLength": len(source),
+                },
+                {"Bucket": "sam-test", "Key": record.object_key},
+            )
+            assert (await client.get(created.json()["pdf_url"])).content == source
+        stub.assert_no_pending_responses()
+    storage.close()
+    engine.dispose()

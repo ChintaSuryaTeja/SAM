@@ -1,6 +1,7 @@
 from collections.abc import Iterator
 from pathlib import Path
-from typing import TYPE_CHECKING
+from shutil import copyfileobj
+from typing import TYPE_CHECKING, BinaryIO
 
 import boto3
 from botocore.exceptions import BotoCoreError, ClientError
@@ -29,14 +30,47 @@ def r2_client(endpoint: str) -> "S3Client":
 
 
 def deliver_file(
-    request: Request, record: StoredFile, client: "S3Client | None", bucket: str | None
+    request: Request,
+    record: StoredFile,
+    client: "S3Client | None",
+    bucket: str | None,
+    upload_dir: Path,
 ) -> Response:
     if client is not None and bucket is not None:
         return deliver_r2(request, record, client, bucket)
-    path = (SAMPLE_FOLDER / record.object_key).resolve()
-    if not path.is_relative_to(SAMPLE_FOLDER) or not path.is_file():
+    folder = (
+        upload_dir.resolve()
+        if record.object_key.startswith("projects/")
+        else SAMPLE_FOLDER
+    )
+    path = (folder / record.object_key).resolve()
+    if not path.is_relative_to(folder) or not path.is_file():
         raise HTTPException(404, "File not found")
     return FileResponse(path, media_type=record.media_type)
+
+
+class UploadStorage:
+    def __init__(self, folder: Path, client: "S3Client | None", bucket: str | None):
+        self.folder = folder.resolve()
+        self.client = client
+        self.bucket = bucket
+
+    def save_pdf(self, key: str, file: BinaryIO) -> None:
+        if self.client is not None and self.bucket is not None:
+            self.client.put_object(
+                Bucket=self.bucket, Key=key, Body=file, ContentType="application/pdf"
+            )
+            return
+        path = self.folder / key
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("wb") as target:
+            copyfileobj(file, target)
+
+    def delete(self, key: str) -> None:
+        if self.client is not None and self.bucket is not None:
+            self.client.delete_object(Bucket=self.bucket, Key=key)
+            return
+        (self.folder / key).unlink(missing_ok=True)
 
 
 def deliver_r2(

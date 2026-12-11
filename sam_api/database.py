@@ -1,7 +1,7 @@
 from datetime import datetime
 from uuid import UUID, uuid4
 
-from sqlalchemy import DateTime, ForeignKey, String, func
+from sqlalchemy import DateTime, ForeignKey, String, UniqueConstraint, func
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -50,3 +50,44 @@ class StoredFile(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
+
+
+class Project(Base):
+    __tablename__ = "projects"
+    __table_args__ = (UniqueConstraint("created_by_id", "request_id"),)
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    name: Mapped[str] = mapped_column(String(120))
+    problem_statement: Mapped[str] = mapped_column(String(240))
+    pdf_title: Mapped[str] = mapped_column(String(256))
+    pdf_file_id: Mapped[str] = mapped_column(ForeignKey("stored_files.id"), unique=True)
+    request_id: Mapped[UUID]
+    request_digest: Mapped[str] = mapped_column(String(64))
+    created_by_id: Mapped[UUID] = mapped_column(ForeignKey("members.id"))
+    updated_by_id: Mapped[UUID] = mapped_column(ForeignKey("members.id"))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ProjectTab(Base):
+    __tablename__ = "project_tabs"
+    __table_args__ = (UniqueConstraint("project_id", "position"),)
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    project_id: Mapped[UUID] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE")
+    )
+    name: Mapped[str] = mapped_column(String(80))
+    position: Mapped[int]
+
+
+class PendingUpload(Base):
+    __tablename__ = "pending_uploads"
+
+    object_key: Mapped[str] = mapped_column(String(512), primary_key=True)
+    cleanup_after: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)

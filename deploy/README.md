@@ -12,7 +12,7 @@ uv run --locked python -m sam_api.manage add-member founder@example.test 'Sample
 uv run --locked python -m sam_api.manage seed-samples founder@example.test
 ```
 
-The account command prompts for the password and confirmation. It accepts 15 to 256 characters. Start `npm run dev:api` and `npm run dev` in separate terminals. Open `http://127.0.0.1:5173`. Prototype drafts live in that browser under the signed-in member ID. Old drafts from the unsigned prototype have no recorded owner and require explicit assignment for import.
+The account command prompts for the password and confirmation. It accepts 15 to 256 characters. Start `npm run dev:api` and `npm run dev` in separate terminals. Open `http://127.0.0.1:5173` to sign in and see the project dashboard. With R2 unconfigured, uploaded PDFs go to `.sam-local/uploads` by default. Set `SAM_UPLOAD_DIR` to use another writable directory. The **Canvas prototype** link opens the original sample workspace. Its drafts live in that browser under the signed-in member ID. Old drafts from the unsigned prototype have no recorded owner and require explicit assignment for import.
 
 Set `SAM_TEST_DATABASE_URL` to the verification database. Install Chromium with `npx playwright install --only-shell chromium`, then run `npm run verify`. Playwright builds and serves the production bundle using a disposable PostgreSQL schema and three synthetic members.
 
@@ -32,11 +32,13 @@ docker compose up -d api caddy
 ```
 
 5. Run `docker compose exec api python -m sam_api.manage add-member EMAIL 'Display Name' '#RRGGBB'` for each founder using the approved credential delivery channel. Run `docker compose exec api python -m sam_api.manage seed-samples EMAIL` once with a founder's email. This uploads the sample PDF and test image to R2 and records their references and attribution. Use `reset-password EMAIL`, `deactivate EMAIL`, or `activate EMAIL` with the same management command as needed. Each of these operations revokes that account’s existing sessions.
-6. Open the HTTPS staging hostname in three separate browser contexts and confirm each founder’s profile. From a signed-out browser, verify `/` redirects to `/sign-in` and both `/api/files/workshop-field-notes` and `/api/files/verification-image` return `401` on direct requests. Confirm the PDF renders after sign-in and that a byte-range request returns `206`. Confirm copied file URLs still require a session after sign-out and that Caddy returns `404` for `/internal/health`.
+6. Open the HTTPS staging hostname in three separate browser contexts and confirm each founder’s profile. Create a project with a test reference PDF of up to 50 MiB. Verify the four default tabs, that another founder can find and open the project and PDF, and that archiving removes the project from the active list. From a signed-out browser, verify `/` and the project URL redirect to `/sign-in` and the uploaded PDF, sample PDF, and test image URLs return `401`. Confirm the sample PDF renders in the canvas prototype, that an authenticated PDF byte-range request returns `206`, and that Caddy returns `404` for `/internal/health`.
+
+The API needs permission to write and delete file objects in the private files bucket. It tries to remove abandoned uploads immediately and periodically retries cleanup from PostgreSQL records after storage or process failures.
 
 ## Nightly backup
 
-Run `docker compose run --rm -T backup` and save the object key and SHA-256 printed at the end. The job makes a PostgreSQL custom-format dump, omits live sessions and login counters, and verifies the uploaded size and checksum metadata.
+Run `docker compose run --rm -T backup` and save the object key and SHA-256 printed at the end. The job makes a PostgreSQL custom-format dump, omits live sessions, login counters, and pending upload cleanup records, and verifies the uploaded size and checksum metadata. A restore can share the live files bucket without inheriting deletion work for uploads that may have completed since the backup.
 
 On a systemd host, install `deploy/sam-backup.service` and `deploy/sam-backup.timer` in `/etc/systemd/system/` and run `systemctl daemon-reload` and `systemctl enable --now sam-backup.timer`. The timer uses `/opt/sam` and runs at 20:30 UTC. Verify a timer-triggered run with `systemctl list-timers sam-backup.timer`, `journalctl -u sam-backup.service`, and the matching private R2 object. Backups contain account and application records. Keep downloaded archives in operator-only storage.
 
@@ -61,7 +63,7 @@ docker compose run --rm --no-deps -e SAM_ORIGIN=http://127.0.0.1:8101 \
   '
 ```
 
-Use the host browser or an SSH localhost port forward to open `http://127.0.0.1:8101`. Verify a founder can sign in with the restored profile and open the sample PDF and image from their restored records. Check that both attribution IDs resolve to a member. Record the backup key, checksum, result, and time taken. Stop the temporary app when finished. Keep file objects available for the lifetime of the backups that reference them. This dump contains the file references, and R2 holds the actual file bytes.
+Use the host browser or an SSH localhost port forward to open `http://127.0.0.1:8101`. Verify a founder can sign in with the restored profile, open a project and its PDF, and see its four tabs and last editor. Check that the sample PDF and image can also be opened. Record the backup key, checksum, result, and time taken. Stop the temporary app when finished. Keep file objects available for the lifetime of the backups that reference them. This dump contains the file references, and R2 holds the actual file bytes.
 
 ## Release and rollback
 

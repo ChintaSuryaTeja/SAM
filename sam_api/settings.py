@@ -11,6 +11,7 @@ class Settings:
     dist: Path = Path("dist")
     r2_bucket: str | None = None
     r2_endpoint: str | None = None
+    upload_dir: Path = Path(".sam-local/uploads")
 
     def __post_init__(self) -> None:
         url = urlsplit(self.origin)
@@ -50,4 +51,5 @@ class Settings:
             dist=Path(os.getenv("SAM_DIST", "dist")),
             r2_bucket=os.getenv("SAM_R2_FILE_BUCKET"),
             r2_endpoint=os.getenv("SAM_R2_ENDPOINT"),
+            upload_dir=Path(os.getenv("SAM_UPLOAD_DIR", ".sam-local/uploads")),
         )

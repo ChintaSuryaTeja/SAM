@@ -43,6 +43,7 @@ def dump_database(database_url: str, destination: Path) -> None:
             "--no-acl",
             "--exclude-table-data=*.login_sessions",
             "--exclude-table-data=*.login_windows",
+            "--exclude-table-data=*.pending_uploads",
             "--file",
             str(destination),
         ],
