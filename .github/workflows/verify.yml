@@ -25,6 +25,7 @@ jobs:
       - run: uv sync --locked
       - run: npx playwright install --with-deps --only-shell chromium
       - run: npm run verify
+      - run: npm run build
       - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
         if: failure()
         with:

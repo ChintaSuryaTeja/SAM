@@ -13,3 +13,4 @@ pytest-cache-files-*/
 /.playwright-mcp/
 /playwright/.auth/
 *.md
+.codex
