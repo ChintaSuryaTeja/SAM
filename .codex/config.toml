@@ -1,0 +1,10 @@
+[mcp_servers.playwright]
+command = "node"
+args = [
+    "./node_modules/@playwright/mcp/cli.js",
+    "--browser=chromium",
+    "--headless",
+    "--isolated",
+    "--caps=testing",
+    "--output-dir=playwright-output",
+]

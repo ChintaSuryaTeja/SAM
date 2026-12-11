@@ -1,0 +1,15 @@
+/.venv/
+/.uv-cache/
+/.npm-cache/
+node_modules/
+/dist/
+__pycache__/
+.pytest_cache/
+pytest-cache-files-*/
+.ruff_cache/
+/test-results/
+/playwright-report/
+/playwright-output/
+/.playwright-mcp/
+/playwright/.auth/
+*.md

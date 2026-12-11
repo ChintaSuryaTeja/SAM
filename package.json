@@ -1,0 +1,31 @@
+{
+  "name": "sam",
+  "private": true,
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "check:python": "uv run --locked ruff check . && uv run --locked ruff format --check . && pyright",
+    "check:types": "tsc --noEmit",
+    "test:api": "uv run --locked pytest",
+    "test:browser": "playwright test",
+    "verify": "npm run check:python && npm run test:api && npm run check:types && npm run test:browser"
+  },
+  "devDependencies": {
+    "@playwright/mcp": "0.0.87",
+    "@playwright/test": "1.66.0",
+    "@types/node": "24.19.5",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.1",
+    "pyright": "1.1.414",
+    "typescript": "6.0.3",
+    "vite": "8.4.2"
+  },
+  "dependencies": {
+    "@excalidraw/excalidraw": "0.18.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-pdf": "11.1.0"
+  }
+}
