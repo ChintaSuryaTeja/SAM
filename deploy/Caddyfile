@@ -1,0 +1,9 @@
+{$SAM_HOST} {
+	@internal path /internal /internal/*
+	respond @internal 404
+	header Strict-Transport-Security "max-age=31536000"
+	request_body /api/auth/login {
+		max_size 16KB
+	}
+	reverse_proxy api:8000
+}

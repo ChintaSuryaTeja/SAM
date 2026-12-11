@@ -62,8 +62,8 @@ export function initialScene(tab: Tab): ExcalidrawInitialDataState {
   return { elements, scrollToContent: true, appState: { viewBackgroundColor: '#f5f7f1', gridSize: 20, gridModeEnabled: true } };
 }
 
-export function sceneKey(tab: Tab): string {
-  return `sam:prototype:scene:v1:${tab}`;
+export function sceneKey(tab: Tab, memberId: string): string {
+  return `sam:prototype:scene:v2:${memberId}:${tab}`;
 }
 
 export function addCard(api: ExcalidrawImperativeAPI, card: Card): void {

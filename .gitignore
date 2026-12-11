@@ -12,5 +12,13 @@ pytest-cache-files-*/
 /playwright-output/
 /.playwright-mcp/
 /playwright/.auth/
+/.sam-local/
+/.env
+/.env.*
+!/.env.example
+!/deploy/staging.env.example
+/deploy/files.env
+/deploy/backup.env
 *.md
+!/deploy/README.md
 .codex

@@ -1,23 +1,177 @@
+from collections.abc import AsyncGenerator, Awaitable, Callable
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
+from uuid import UUID
 
-from fastapi import FastAPI
-from fastapi.responses import FileResponse
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+from sqlalchemy import create_engine, text
+from sqlalchemy.orm import sessionmaker
 
-app = FastAPI(title="SAM")
-sample_pdf = Path(__file__).parent / "samples" / "field-notes.pdf"
+from sam_api.auth import (
+    SESSION_AGE,
+    CurrentIdentity,
+    Database,
+    OptionalIdentity,
+    count_login,
+    require_identity,
+    require_origin,
+    start_session,
+)
+from sam_api.database import StoredFile
+from sam_api.files import SAMPLE_PDF, deliver_file, r2_client
+from sam_api.settings import Settings
 
 
 class Health(BaseModel):
     status: Literal["ok"] = "ok"
 
 
-@app.get("/api/health")
-def health() -> Health:
-    return Health()
+class Credentials(BaseModel):
+    email: Annotated[str, Field(min_length=1, max_length=254)]
+    password: Annotated[str, Field(min_length=1, max_length=256, repr=False)]
 
 
-@app.get("/api/prototype/field-notes.pdf", include_in_schema=False)
-def prototype_reference() -> FileResponse:
-    return FileResponse(sample_pdf, media_type="application/pdf")
+class MemberProfile(BaseModel):
+    id: UUID
+    display_name: str
+    avatar_color: str
+
+
+class SessionProfile(BaseModel):
+    member: MemberProfile
+    csrf_token: str
+
+
+def html(path: Path) -> FileResponse:
+    if not path.is_file():
+        raise HTTPException(503, "Build the SAM frontend before serving it")
+    return FileResponse(path, media_type="text/html")
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    config = settings or Settings.from_env()
+    engine = create_engine(
+        config.database_url, pool_pre_ping=True, hide_parameters=True
+    )
+    protected = APIRouter(prefix="/api", dependencies=[Depends(require_identity)])
+    storage = r2_client(config.r2_endpoint) if config.r2_endpoint else None
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
+        try:
+            yield
+        finally:
+            if storage is not None:
+                storage.close()
+            engine.dispose()
+
+    app = FastAPI(
+        title="SAM", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan
+    )
+    app.state.settings = config
+    app.state.sessions = sessionmaker(engine)
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request(_: Request, __: RequestValidationError) -> JSONResponse:
+        return JSONResponse({"detail": "Invalid request data"}, status_code=422)
+
+    @app.middleware("http")
+    async def response_headers(
+        request: Request, call_next: Callable[[Request], Awaitable[Response]]
+    ) -> Response:
+        response = await call_next(request)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "same-origin"
+        response.headers["X-Frame-Options"] = "DENY"
+        if not request.url.path.startswith("/assets/"):
+            response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.get("/internal/health")
+    def health(db: Database) -> Health:
+        db.execute(text("SELECT 1 FROM members LIMIT 1"))
+        return Health()
+
+    @app.post(
+        "/api/auth/login", status_code=204, dependencies=[Depends(require_origin)]
+    )
+    def login(credentials: Credentials, request: Request, db: Database) -> Response:
+        count_login(
+            db, request.client.host if request.client else "unknown", datetime.now(UTC)
+        )
+        token = start_session(
+            db,
+            credentials.email,
+            credentials.password,
+            request.cookies.get(config.cookie, ""),
+        )
+        response = Response(status_code=204)
+        response.set_cookie(
+            config.cookie,
+            token,
+            max_age=int(SESSION_AGE.total_seconds()),
+            httponly=True,
+            secure=config.secure,
+            samesite="lax",
+        )
+        return response
+
+    @protected.get("/auth/session")
+    def session(identity: CurrentIdentity) -> SessionProfile:
+        member = identity.member
+        return SessionProfile(
+            member=MemberProfile(
+                id=member.id,
+                display_name=member.display_name,
+                avatar_color=member.avatar_color,
+            ),
+            csrf_token=identity.csrf_token,
+        )
+
+    @protected.post("/auth/logout", status_code=204)
+    def logout(identity: CurrentIdentity, db: Database) -> Response:
+        db.delete(identity.session)
+        db.commit()
+        response = Response(status_code=204)
+        response.delete_cookie(
+            config.cookie, httponly=True, secure=config.secure, samesite="lax"
+        )
+        return response
+
+    @protected.api_route("/files/{file_id}", methods=["GET", "HEAD"])
+    def file_response(file_id: str, request: Request, db: Database) -> Response:
+        record = db.get(StoredFile, file_id)
+        if record is None:
+            raise HTTPException(404, "File not found")
+        return deliver_file(request, record, storage, config.r2_bucket)
+
+    @protected.api_route("/prototype/field-notes.pdf", methods=["GET", "HEAD"])
+    def prototype_reference(request: Request, db: Database) -> Response:
+        return file_response(SAMPLE_PDF, request, db)
+
+    app.include_router(protected)
+
+    @app.api_route("/sign-in", methods=["GET", "HEAD"])
+    def sign_in_page(identity: OptionalIdentity) -> Response:
+        if identity:
+            return RedirectResponse("/", status_code=303)
+        return html(config.dist / "index.html")
+
+    @app.api_route("/", methods=["GET", "HEAD"])
+    def workspace(identity: OptionalIdentity) -> Response:
+        if identity is None:
+            return RedirectResponse("/sign-in", status_code=303)
+        return html(config.dist / "index.html")
+
+    app.mount(
+        "/assets",
+        StaticFiles(directory=config.dist / "assets", check_dir=False),
+        name="assets",
+    )
+    return app

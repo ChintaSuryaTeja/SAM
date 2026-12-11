@@ -4,20 +4,14 @@ export default defineConfig({
   testDir: './tests/browser',
   forbidOnly: Boolean(process.env.CI),
   reporter: 'list',
-  webServer: [
-    {
-      command: 'npm run dev:api',
-      url: 'http://127.0.0.1:8000/api/health',
-      reuseExistingServer: !process.env.CI,
-    },
-    {
-      command: 'npm run dev',
-      url: 'http://127.0.0.1:5173',
-      reuseExistingServer: !process.env.CI,
-    },
-  ],
+  webServer: {
+    command: 'npm run build && uv run --locked python -m tests.support',
+    url: 'http://127.0.0.1:8100/internal/health',
+    reuseExistingServer: false,
+    timeout: 120_000,
+  },
   use: {
-    baseURL: 'http://127.0.0.1:5173',
+    baseURL: 'http://127.0.0.1:8100',
     screenshot: 'only-on-failure',
     trace: 'retain-on-failure',
   },

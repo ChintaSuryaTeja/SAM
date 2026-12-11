@@ -1,0 +1,58 @@
+services:
+  db:
+    image: postgres:18-trixie
+    environment:
+      POSTGRES_DB: sam
+      POSTGRES_USER: sam
+      POSTGRES_PASSWORD: ${SAM_DB_PASSWORD:?set SAM_DB_PASSWORD}
+    volumes:
+      - postgres:/var/lib/postgresql
+    healthcheck:
+      test: [CMD, pg_isready, -U, sam, -d, sam]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+  api:
+    image: ${SAM_APP_IMAGE:-sam:staging}
+    build: .
+    environment:
+      SAM_DATABASE_URL: postgresql+psycopg://sam:${SAM_DB_PASSWORD}@db:5432/sam
+      SAM_ORIGIN: https://${SAM_HOST:?set SAM_HOST}
+      SAM_R2_ENDPOINT: ${SAM_R2_ENDPOINT:?set SAM_R2_ENDPOINT}
+      SAM_R2_FILE_BUCKET: ${SAM_R2_FILE_BUCKET:?set SAM_R2_FILE_BUCKET}
+    env_file: ${SAM_FILE_CREDENTIALS:-./deploy/files.env}
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+  caddy:
+    image: caddy:2-alpine
+    environment:
+      SAM_HOST: ${SAM_HOST}
+    ports:
+      - '80:80'
+      - '443:443'
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - api
+    restart: unless-stopped
+  backup:
+    profiles: [ops]
+    image: ${SAM_APP_IMAGE:-sam:staging}
+    environment:
+      SAM_DATABASE_URL: postgresql+psycopg://sam:${SAM_DB_PASSWORD}@db:5432/sam
+      SAM_R2_ENDPOINT: ${SAM_R2_ENDPOINT:?set SAM_R2_ENDPOINT}
+      SAM_BACKUP_BUCKET: ${SAM_BACKUP_BUCKET:?set SAM_BACKUP_BUCKET}
+    env_file: ${SAM_BACKUP_CREDENTIALS:-./deploy/backup.env}
+    command: [python, -m, sam_api.backup, create]
+    depends_on:
+      db:
+        condition: service_healthy
+volumes:
+  postgres:
+  caddy_data:
+  caddy_config:

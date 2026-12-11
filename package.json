@@ -7,7 +7,7 @@
   },
   "scripts": {
     "dev": "vite --strictPort",
-    "dev:api": "uv run --locked uvicorn sam_api.main:app --host 127.0.0.1 --port 8000",
+    "dev:api": "uv run --locked uvicorn sam_api.main:create_app --factory --host 127.0.0.1 --port 8000",
     "build": "vite build",
     "check:python": "uv run --locked ruff check . && uv run --locked ruff format --check . && pyright",
     "check:types": "tsc --noEmit",

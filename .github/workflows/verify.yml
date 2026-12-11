@@ -12,6 +12,22 @@ jobs:
   verify:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      SAM_TEST_DATABASE_URL: postgresql+psycopg://sam:disposable@127.0.0.1:5432/sam_test
+    services:
+      postgres:
+        image: postgres:18-trixie
+        env:
+          POSTGRES_DB: sam_test
+          POSTGRES_USER: sam
+          POSTGRES_PASSWORD: disposable
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U sam -d sam_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -25,7 +41,6 @@ jobs:
       - run: uv sync --locked
       - run: npx playwright install --with-deps --only-shell chromium
       - run: npm run verify
-      - run: npm run build
       - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
         if: failure()
         with:

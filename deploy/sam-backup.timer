@@ -1,0 +1,10 @@
+[Unit]
+Description=Nightly SAM database backup
+
+[Timer]
+OnCalendar=*-*-* 20:30:00 UTC
+Persistent=true
+Unit=sam-backup.service
+
+[Install]
+WantedBy=timers.target

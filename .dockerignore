@@ -1,0 +1,16 @@
+**
+!alembic.ini
+!index.html
+!migrations/
+!migrations/**
+!package.json
+!package-lock.json
+!pyproject.toml
+!sam_api/
+!sam_api/**
+!src/
+!src/**
+!tsconfig.json
+!uv.lock
+!vite.config.ts
+**/__pycache__/
