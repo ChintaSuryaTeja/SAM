@@ -1,6 +1,8 @@
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from io import BytesIO
+from pathlib import Path
 from unittest.mock import Mock
 
 import httpx
@@ -55,10 +57,16 @@ async def log_in(
 
 
 @pytest.mark.anyio
-async def test_public_page_and_protected_routes(settings: Settings) -> None:
-    async with browser(settings) as client:
+async def test_public_page_and_protected_routes(
+    settings: Settings, tmp_path: Path
+) -> None:
+    shell = "<!doctype html><title>SAM test shell</title>"
+    (tmp_path / "index.html").write_text(shell, encoding="utf-8")
+    async with browser(replace(settings, dist=tmp_path)) as client:
         assert (await client.get("/internal/health")).json() == {"status": "ok"}
-        assert (await client.get("/sign-in")).status_code == 200
+        sign_in = await client.get("/sign-in")
+        assert sign_in.status_code == 200
+        assert sign_in.text == shell
         home = await client.get("/")
         assert home.status_code == 303
         assert home.headers["location"] == "/sign-in"
@@ -92,7 +100,9 @@ async def test_public_page_and_protected_routes(settings: Settings) -> None:
                 "display_name": name,
                 "avatar_color": color,
             }
-        assert (await client.get("/")).status_code == 200
+        workspace = await client.get("/")
+        assert workspace.status_code == 200
+        assert workspace.text == shell
         assert (await client.get("/sign-in")).headers["location"] == "/"
 
 
