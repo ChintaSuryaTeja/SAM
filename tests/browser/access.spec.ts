@@ -20,13 +20,13 @@ test('keeps workspace and file links private across sign-in and sign-out', async
   await expect(page.getByRole('alert')).toHaveText('The email or password is incorrect.');
   await signIn(page, 'one@example.test');
   await expect(page.getByRole('heading', { name: 'Projects', exact: true })).toBeVisible();
-  await expect(page.getByText('Founder One', { exact: true })).toBeVisible();
+  await expect(page.getByRole('banner').getByText('Founder One', { exact: true })).toBeVisible();
   expect((await page.request.get(pdf, { headers: { Range: 'bytes=0-7' } })).status()).toBe(206);
   expect((await page.request.get(image)).status()).toBe(200);
 
   const otherTab = await page.context().newPage();
   await otherTab.goto('/');
-  await expect(otherTab.getByText('Founder One', { exact: true })).toBeVisible();
+  await expect(otherTab.getByRole('banner').getByText('Founder One', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Sign out' }).click();
   await expect(page).toHaveURL('/sign-in');
   await expect(otherTab).toHaveURL('/sign-in');

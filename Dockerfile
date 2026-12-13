@@ -20,4 +20,4 @@ COPY sam_api ./sam_api
 COPY --from=frontend /build/dist ./dist
 USER postgres
 ENTRYPOINT []
-CMD ["python", "-m", "uvicorn", "sam_api.main:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--forwarded-allow-ips", "*"]
+CMD ["python", "-m", "uvicorn", "sam_api.main:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--forwarded-allow-ips", "*", "--workers", "1", "--ws-max-size", "262144"]

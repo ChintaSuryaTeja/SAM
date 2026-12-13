@@ -12,5 +12,12 @@
 	request_body @projectUpload {
 		max_size 52494336
 	}
+	@canvasSave {
+		method PATCH
+		path /api/projects/*/tabs/*/canvas
+	}
+	request_body @canvasSave {
+		max_size 2097152
+	}
 	reverse_proxy api:8000
 }

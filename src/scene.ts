@@ -37,7 +37,14 @@ export function quote(text: string, page: number): Quote {
 
 export function getCard(element: ExcalidrawElement): Card | null {
   if (element.type !== 'embeddable' || element.link !== cardLink) return null;
-  return (element.customData?.sam as Card | undefined) ?? null;
+  const card = element.customData?.sam as Card | undefined;
+  if (card?.kind === 'text' && typeof card.heading === 'string' && typeof card.emphasis === 'string'
+    && typeof card.bullet === 'string') return card;
+  if (card?.kind === 'quote' && typeof card.text === 'string' && card.source?.documentId === reference.id
+    && Number.isInteger(card.source.page)) return card;
+  if (card?.kind === 'checklist' && Array.isArray(card.rows) && card.rows.every((row) =>
+    row && typeof row.id === 'string' && typeof row.label === 'string' && typeof row.checked === 'boolean')) return card;
+  return null;
 }
 
 function cardElement(card: Card, x: number, y: number): ExcalidrawEmbeddableElement {
@@ -80,6 +87,25 @@ export function addCard(api: ExcalidrawImperativeAPI, card: Card): void {
   api.updateScene({
     elements: [...api.getSceneElementsIncludingDeleted(), element],
     appState: { selectedElementIds: { [element.id]: true } },
+    captureUpdate: CaptureUpdateAction.IMMEDIATELY,
+  });
+  api.setActiveTool({ type: 'selection' });
+}
+
+export function addSticky(api: ExcalidrawImperativeAPI, color: string): void {
+  const state = api.getAppState();
+  const { x, y } = viewportCoordsToSceneCoords({
+    clientX: state.offsetLeft + state.width / 2,
+    clientY: state.offsetTop + state.height / 2,
+  }, state);
+  const elements = convertToExcalidrawElements([{
+    type: 'rectangle', x: x - 90, y: y - 64, width: 180, height: 128,
+    backgroundColor: color, fillStyle: 'solid', strokeColor: '#343b32', roughness: 0,
+    label: { text: 'Note', fontSize: 20 },
+  }]);
+  api.updateScene({
+    elements: [...api.getSceneElementsIncludingDeleted(), ...elements],
+    appState: { selectedElementIds: { [elements[0].id]: true } },
     captureUpdate: CaptureUpdateAction.IMMEDIATELY,
   });
   api.setActiveTool({ type: 'selection' });

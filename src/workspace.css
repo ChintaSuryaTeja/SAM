@@ -30,8 +30,103 @@
 .workspace-brief p { margin: 0; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
 .workspace-brief .project-notice { font-size: 12px; font-weight: 650; }
 .workspace-context-actions { display: flex; align-items: center; flex-shrink: 0; gap: 12px; }
-.draft-label { color: var(--muted); font-size: 12px; white-space: nowrap; }
 .project-workspace .workspace-error { margin: 0; background: #f9eee9; }
+
+.canvas-loading { flex: 1; display: grid; align-content: center; justify-items: center; background: #f5f7f1; }
+.canvas-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--rule);
+  background: #f8faf5;
+}
+.canvas-insert, .sticky-controls, .canvas-connection {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.sticky-controls { gap: 3px; }
+.sticky-controls select {
+  border: 1px solid var(--rule);
+  border-left: 5px solid var(--note-color);
+  border-radius: 4px;
+  padding: 4px 3px;
+  color: var(--ink);
+  background: #fff;
+  font: inherit;
+  font-size: 12px;
+}
+.canvas-save-status { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-size: 12px; }
+.live-dot { width: 7px; height: 7px; border-radius: 50%; background: #9b9a8a; }
+.live-dot.connected { background: #347457; }
+.canvas-members { display: flex; gap: 3px; margin: 0; padding: 0; list-style: none; }
+.canvas-members li {
+  display: grid;
+  place-items: center;
+  width: 25px;
+  height: 25px;
+  border: 1px solid #27392a42;
+  border-radius: 50%;
+  background: var(--peer-color);
+  color: #182818;
+  font-size: 9px;
+  font-weight: 700;
+}
+.canvas-recovery { padding: 7px 12px; background: #f7f1e5; color: var(--ink); font-size: 13px; }
+.canvas-recovery p { margin: 3px 0; }
+.canvas-recovery-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.removed-canvas-drafts { border-bottom: 1px solid var(--rule); }
+.removed-canvas-drafts summary { width: fit-content; cursor: pointer; font-weight: 600; }
+.removed-canvas-drafts ul { display: grid; gap: 6px; margin: 8px 0 0; padding: 0; list-style: none; }
+.removed-canvas-drafts li { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.removed-canvas-drafts li strong { overflow-wrap: anywhere; }
+.removed-canvas-drafts li span { margin-inline-start: 8px; color: var(--muted); font-size: 12px; }
+.shared-canvas { position: relative; isolation: isolate; }
+.remote-cursors { position: absolute; z-index: 4; inset: 0; overflow: hidden; pointer-events: none; }
+.remote-cursor { position: absolute; top: 0; left: 0; transition: transform 65ms linear; }
+.remote-cursor-tip {
+  display: block;
+  width: 15px;
+  height: 19px;
+  background: var(--peer-color);
+  outline: 1px solid #24362b;
+  clip-path: polygon(0 0, 100% 66%, 57% 71%, 38% 100%);
+  filter: brightness(.78);
+}
+.remote-cursor-name {
+  display: block;
+  width: max-content;
+  margin: -1px 0 0 11px;
+  border: 1px solid #263b2c70;
+  border-radius: 4px;
+  padding: 2px 5px;
+  color: #172117;
+  background: color-mix(in srgb, var(--peer-color), white 22%);
+  font-size: 11px;
+  font-weight: 700;
+}
+.remote-cursor.near-right .remote-cursor-name { position: absolute; right: 5px; }
+.canvas-attribution {
+  position: absolute;
+  z-index: 5;
+  right: 10px;
+  bottom: 60px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 9px;
+  max-width: calc(100% - 20px);
+  padding: 4px 8px;
+  border: 1px solid var(--rule);
+  border-radius: 5px;
+  background: #fbfcf8;
+  color: var(--muted);
+  font-size: 11px;
+  pointer-events: none;
+}
 
 .project-split { grid-template-columns: var(--reference-width) 9px minmax(0, 1fr); }
 .project-split.pdf-hidden { grid-template-columns: minmax(0, 1fr); }
@@ -121,5 +216,5 @@
   .workspace-tab-actions { padding-block: 5px 7px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .workspace-divider { transition: none; }
+  .workspace-divider, .remote-cursor { transition: none; }
 }

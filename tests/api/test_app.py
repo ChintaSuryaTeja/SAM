@@ -480,6 +480,141 @@ async def test_tab_changes_are_private_ordered_and_revision_checked(
 
 
 @pytest.mark.anyio
+async def test_canvas_saves_merge_by_element_and_keep_author_attribution(
+    settings: Settings,
+) -> None:
+    source = (SAMPLE_FOLDER / "field-notes.pdf").read_bytes()
+    async with (
+        browser(settings) as founder,
+        browser(settings) as teammate,
+        browser(settings) as visitor,
+    ):
+        first_headers = await mutation_headers(founder)
+        second_headers = await mutation_headers(teammate, TEST_MEMBERS[1][0])
+        project = await founder.post(
+            "/api/projects",
+            data=project_form(),
+            files={"pdf": ("field-notes.pdf", source, "application/pdf")},
+            headers=first_headers,
+        )
+        assert project.status_code == 201
+        detail = project.json()
+        root = f"/api/projects/{detail['id']}"
+        path = f"{root}/tabs/{detail['tabs'][0]['id']}/canvas"
+        other_tab = f"{root}/tabs/{detail['tabs'][1]['id']}/canvas"
+        assert (await visitor.get(path)).status_code == 401
+        assert (
+            await founder.get(
+                f"/api/projects/{uuid4()}/tabs/{detail['tabs'][0]['id']}/canvas"
+            )
+        ).status_code == 404
+        assert (await founder.get(path)).json() == {"revision": 0, "records": []}
+
+        def element(
+            element_id: str, x: int = 0, deleted: bool = False
+        ) -> dict[str, object]:
+            return {
+                "id": element_id,
+                "type": "rectangle",
+                "isDeleted": deleted,
+                "groupIds": [],
+                "x": x,
+                "y": 0,
+                "width": 64,
+                "height": 64,
+                "angle": 0,
+                "version": x + 1,
+                "versionNonce": x + 10,
+            }
+
+        def change(
+            element_id: str, base: int = 0, x: int = 0, deleted: bool = False
+        ) -> dict[str, object]:
+            return {
+                "changes": [{"base": base, "element": element(element_id, x, deleted)}]
+            }
+
+        assert (
+            await founder.patch(
+                path, json=change("forbidden"), headers={"Origin": ORIGIN}
+            )
+        ).status_code == 403
+        assert (await visitor.patch(path, json=change("anonymous"))).status_code == 401
+        assert (
+            await founder.patch(
+                path,
+                json={"changes": [{"base": 0, "element": {"id": "bad"}}]},
+                headers=first_headers,
+            )
+        ).status_code == 422
+        first, simultaneous = await gather(
+            founder.patch(path, json=change("one"), headers=first_headers),
+            teammate.patch(path, json=change("two"), headers=second_headers),
+        )
+        assert first.status_code == simultaneous.status_code == 200
+        base = first.json()["records"][0]["revision"]
+        assert {first.json()["revision"], simultaneous.json()["revision"]} == {1, 2}
+        before = (await founder.get(path)).json()
+        assert (
+            await founder.patch(
+                path,
+                json={**change("legacy"), "empty_only": True},
+                headers=first_headers,
+            )
+        ).status_code == 409
+
+        edited = await teammate.patch(
+            path, json=change("one", base, 80), headers=second_headers
+        )
+        assert edited.status_code == 200
+        record = edited.json()["records"][0]
+        assert record["creator"]["display_name"] == "Founder One"
+        assert record["editor"]["display_name"] == "Founder Two"
+        assert (await founder.get(root)).json()["last_editor"][
+            "display_name"
+        ] == "Founder Two"
+
+        stale = await founder.patch(
+            path,
+            json={
+                "changes": [
+                    {"base": 0, "element": element("never-saved")},
+                    {"base": base, "element": element("one", 150)},
+                ]
+            },
+            headers=first_headers,
+        )
+        assert stale.status_code == 409
+        retry = await teammate.patch(
+            path, json=change("one", base, 80), headers=second_headers
+        )
+        assert retry.json() == edited.json()
+        after = (await founder.get(path)).json()
+        assert after["revision"] == before["revision"] + 1
+        assert {entry["element"]["id"] for entry in after["records"]} == {"one", "two"}
+        assert (await founder.get(other_tab)).json()["records"] == []
+
+        deleted = await teammate.patch(
+            path,
+            json=change("one", record["revision"], 80, True),
+            headers=second_headers,
+        )
+        assert deleted.json()["records"][0]["element"]["isDeleted"] is True
+        assert (
+            await founder.patch(
+                path, json=change("one", record["revision"], 90), headers=first_headers
+            )
+        ).status_code == 409
+        removed = await teammate.patch(
+            root + "/tabs",
+            headers=second_headers,
+            json={"action": "delete", "tab_id": detail["tabs"][0]["id"], "revision": 0},
+        )
+        assert removed.status_code == 200
+        assert (await founder.get(path)).status_code == 404
+
+
+@pytest.mark.anyio
 async def test_pdf_validation_and_image_only_documents(
     settings: Settings, monkeypatch: pytest.MonkeyPatch
 ) -> None:

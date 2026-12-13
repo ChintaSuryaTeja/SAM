@@ -36,6 +36,8 @@ docker compose up -d api caddy
 
 The API needs permission to write and delete file objects in the private files bucket. It tries to remove abandoned uploads immediately and periodically retries cleanup from PostgreSQL records after storage or process failures.
 
+The founder pilot uses one API worker. Caddy upgrades the authenticated live canvas endpoints to WebSockets. Cursor positions and in-progress previews are held by that worker. PostgreSQL stores committed scenes and attribution. Verify three named cursors and live changes on the same tab through the staging hostname. Disconnect and reconnect one founder and confirm the shared scene catches up. Verify simultaneous edits to different elements save independently and a competing edit to the same element leaves a recoverable browser draft.
+
 ## Nightly backup
 
 Run `docker compose run --rm -T backup` and save the object key and SHA-256 printed at the end. The job makes a PostgreSQL custom-format dump, omits live sessions, login counters, and pending upload cleanup records, and verifies the uploaded size and checksum metadata. A restore can share the live files bucket without inheriting deletion work for uploads that may have completed since the backup.
@@ -64,6 +66,8 @@ docker compose run --rm --no-deps -e SAM_ORIGIN=http://127.0.0.1:8101 \
 ```
 
 Use the host browser or an SSH localhost port forward to open `http://127.0.0.1:8101`. Verify a founder can sign in with the restored profile, open a project and its PDF, and see its four tabs and last editor. Check that the sample PDF and image can also be opened. Record the backup key, checksum, result, and time taken. Stop the temporary app when finished. Keep file objects available for the lifetime of the backups that reference them. This dump contains the file references, and R2 holds the actual file bytes.
+
+Confirm the restored project also shows its saved canvas elements and their creator and editor attribution.
 
 ## Release and rollback
 

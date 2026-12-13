@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { AccountControls, type SessionProps } from './AccountControls';
-import { Canvas } from './Canvas';
+import { projectDraftPrefix } from './canvasDrafts';
+import { ProjectCanvas } from './ProjectCanvas';
 import { ProjectDialog, ProjectRequestError, errorText, projectRequest, type ProjectDetail } from './Projects';
 import { ReferencePane } from './ReferencePane';
+import { RemovedCanvasDrafts } from './RemovedCanvasDrafts';
 import { Wordmark } from './SignIn';
 import { WorkspaceTabs, workspaceTabId, type WorkspaceTab } from './WorkspaceTabs';
-import { emptyScene } from './scene';
 import './workspace.css';
 
 type TabChange =
@@ -90,7 +91,6 @@ export default function ProjectWorkspace({ initialProject, member, csrfToken }: 
   const [pdfOpen, setPdfOpen] = useState(true);
   const [preferredWidth, setPreferredWidth] = useState(30);
   const [workspaceWidth, setWorkspaceWidth] = useState(0);
-  const [saveError, setSaveError] = useState(false);
   const workspace = useRef<HTMLDivElement>(null);
   const pdfFile = useMemo(() => ({ title: project.pdf_title, url: project.pdf_url }), [project.pdf_title, project.pdf_url]);
   const currentTab = project.tabs.find((tab) => tab.id === active);
@@ -167,12 +167,10 @@ export default function ProjectWorkspace({ initialProject, member, csrfToken }: 
           {project.archived_at && <span className="project-notice">Archived project</span>}
         </div>
         <div className="workspace-context-actions">
-          <span className="draft-label" title="Canvas changes are saved in this browser">Local draft</span>
           <button type="button" className="secondary-button" aria-controls="project-reference" aria-expanded={pdfOpen}
             onClick={() => setPdfOpen(!pdfOpen)}>{pdfOpen ? 'Hide PDF' : 'Show PDF'}</button>
         </div>
       </div>
-      {saveError && <p className="workspace-error" role="alert">Could not save the canvas draft in this browser.</p>}
       <div className={`workspace project-split${pdfOpen ? '' : ' pdf-hidden'}`} ref={workspace}
         style={{ '--reference-width': `${width}%` } as CSSProperties}>
         <ReferencePane file={pdfFile} page={page} onPageChange={setPage} hidden={!pdfOpen} />
@@ -203,11 +201,9 @@ export default function ProjectWorkspace({ initialProject, member, csrfToken }: 
                 onClick={() => setDialog({ mode: 'manage', tabId: currentTab.id })}>Manage tab</button>}
             </div>
           </div>
-          {currentTab && <div className="canvas" id="workspace-canvas" role="tabpanel" aria-labelledby={workspaceTabId(currentTab.id)}>
-            <Canvas key={currentTab.id} name={currentTab.name} emptyScene={emptyScene}
-              storageKey={`sam:project:scene:v1:${member.id}:${project.id}:${currentTab.id}`}
-              onSaveError={() => setSaveError(true)} />
-          </div>}
+          <RemovedCanvasDrafts prefix={projectDraftPrefix(member.id, project.id)} tabs={project.tabs} />
+          {currentTab && <ProjectCanvas key={currentTab.id} projectId={project.id} tab={currentTab}
+            member={member} csrfToken={csrfToken} />}
         </section>
       </div>
       {dialog && <TabDialog dialog={dialog} tabs={project.tabs} onChange={editTabs} onDismiss={() => setDialog(undefined)} />}

@@ -1,7 +1,9 @@
 from datetime import datetime
 from uuid import UUID, uuid4
 
+from pydantic import JsonValue
 from sqlalchemy import DateTime, ForeignKey, String, UniqueConstraint, func
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -85,6 +87,10 @@ class ProjectTab(Base):
     )
     name: Mapped[str] = mapped_column(String(80))
     position: Mapped[int]
+    scene_revision: Mapped[int] = mapped_column(server_default="0")
+    scene: Mapped[dict[str, JsonValue]] = mapped_column(
+        JSONB, server_default="{}", deferred=True
+    )
 
 
 class PendingUpload(Base):

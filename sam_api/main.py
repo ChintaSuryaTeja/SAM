@@ -24,6 +24,7 @@ from sam_api.auth import (
     require_origin,
     start_session,
 )
+from sam_api.canvas import canvas_routes
 from sam_api.database import StoredFile
 from sam_api.files import SAMPLE_PDF, UploadStorage, deliver_file, r2_client
 from sam_api.projects import project_routes, run_upload_cleanup
@@ -165,7 +166,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return file_response(SAMPLE_PDF, request, db)
 
     protected.include_router(project_routes(uploads))
+    scene_http, scene_sockets = canvas_routes(sessions, config)
+    protected.include_router(scene_http)
     app.include_router(protected)
+    app.include_router(scene_sockets)
 
     @app.api_route("/sign-in", methods=["GET", "HEAD"])
     def sign_in_page(identity: OptionalIdentity) -> Response:

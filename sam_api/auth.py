@@ -13,6 +13,7 @@ from fastapi import Depends, HTTPException, Request
 from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session, sessionmaker
+from starlette.requests import HTTPConnection
 
 from sam_api.database import LoginSession, LoginWindow, Member
 from sam_api.settings import Settings
@@ -64,7 +65,7 @@ class Identity:
 
 
 def find_identity(
-    request: Request, db: Database, settings: AppSettings
+    request: HTTPConnection, db: Database, settings: AppSettings
 ) -> Identity | None:
     token = request.cookies.get(settings.cookie, "")
     if not re.fullmatch(r"[A-Za-z0-9_-]{43}", token):

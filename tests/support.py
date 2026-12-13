@@ -67,4 +67,6 @@ def migrated_test_schema(origin: str) -> Generator[Settings]:
 
 if __name__ == "__main__":
     with migrated_test_schema(f"http://127.0.0.1:{BROWSER_PORT}") as config:
-        uvicorn.run(create_app(config), host="127.0.0.1", port=BROWSER_PORT)
+        uvicorn.run(
+            create_app(config), host="127.0.0.1", port=BROWSER_PORT, ws_max_size=262144
+        )

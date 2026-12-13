@@ -2,7 +2,7 @@ import react from '@vitejs/plugin-react';
 import { defineConfig, type Plugin } from 'vite';
 
 const api = 'http://127.0.0.1:8000';
-const proxy = { '/api': api };
+const proxy = { '/api': { target: api, ws: true } };
 
 function protectDevPages(): Plugin {
   return {

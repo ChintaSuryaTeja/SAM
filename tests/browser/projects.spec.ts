@@ -71,9 +71,9 @@ test('creates, opens, searches, shares, and archives a private project', async (
   await expect(page.getByText('Archived project')).toBeVisible();
 });
 
-async function openProject(page: Page, origin: string, name: string) {
+async function openProject(page: Page, origin: string, name: string, testClient?: string) {
   const signedIn = await page.request.post('/api/auth/login', {
-    headers: { Origin: origin },
+    headers: { Origin: origin, ...(testClient && { 'X-Forwarded-For': testClient }) },
     data: { email: 'one@example.test', password: 'disposable-test-password' },
   });
   expect(signedIn.status()).toBe(204);
@@ -235,5 +235,292 @@ test('manages shared tabs while retaining separate canvas drafts', async ({ page
     await expect(page.getByRole('tab', { name: 'Architecture' })).toHaveAttribute('aria-selected', 'true');
   } finally {
     await other.close();
+  }
+});
+
+test('three founders see live cursors and elements before autosave, then catch up after reconnect', async ({ page, browser, baseURL }) => {
+  await openProject(page, baseURL!, 'Live founder canvas', '192.0.2.31');
+  const second = await browser.newPage();
+  const third = await browser.newPage();
+  const getHeading = (founder: Page) => founder.getByRole('textbox', { name: 'Heading' });
+  const members = (founder: Page) => founder.getByRole('list', { name: 'Founders in this canvas' });
+  const endpoint = '**/tabs/*/canvas';
+  let allowPatch = () => {};
+  const patchGate = new Promise<void>((resolve) => { allowPatch = resolve; });
+  let online = true;
+  let closeThird: (() => Promise<void>) | undefined;
+  try {
+    await third.routeWebSocket('**/canvas/live', (ws) => {
+      if (!online) {
+        void ws.close();
+        return;
+      }
+      const upstream = ws.connectToServer();
+      closeThird = async () => { await upstream.close(); await ws.close().catch(() => {}); };
+    });
+    for (const [founder, email, testClient] of [
+      [second, 'two@example.test', '192.0.2.32'], [third, 'three@example.test', '192.0.2.33'],
+    ] as const) {
+      expect((await founder.request.post('/api/auth/login', {
+        headers: { Origin: baseURL!, 'X-Forwarded-For': testClient },
+        data: { email, password: 'disposable-test-password' },
+      })).status()).toBe(204);
+      await founder.goto(page.url());
+    }
+    await expect(members(page).getByRole('listitem')).toHaveCount(2);
+    await expect(members(second).getByRole('listitem')).toHaveCount(2);
+    await expect(members(third).getByRole('listitem')).toHaveCount(2);
+    const project = await (await page.request.get('/api' + new URL(page.url()).pathname)).json();
+    const visitor = await browser.newPage();
+    try {
+      await visitor.goto('/sign-in');
+      const livePath = '/api/projects/' + project.id + '/tabs/' + project.tabs[0].id + '/canvas/live';
+      expect(await visitor.evaluate(async (path) => new Promise<boolean>((resolve) => {
+        const socket = new WebSocket(location.origin.replace(/^http/, 'ws') + path);
+        socket.onopen = () => { socket.close(); resolve(true); };
+        socket.onclose = () => resolve(false);
+      }), livePath)).toBe(false);
+    } finally {
+      await visitor.close();
+    }
+    await page.route(endpoint, async (route) => {
+      if (route.request().method() === 'PATCH') await patchGate;
+      await route.continue();
+    });
+    const thirdCanvas = third.getByRole('tabpanel');
+    const rectangle = third.getByRole('radio', { name: 'Rectangle', exact: true });
+    await thirdCanvas.locator('label').filter({ has: rectangle }).click();
+    const thirdArea = (await thirdCanvas.boundingBox())!;
+    await third.mouse.move(thirdArea.x + thirdArea.width * 0.35, thirdArea.y + thirdArea.height * 0.25);
+    await third.mouse.down();
+    await third.mouse.move(thirdArea.x + thirdArea.width * 0.47, thirdArea.y + thirdArea.height * 0.35, { steps: 6 });
+    await page.getByRole('button', { name: 'Text block' }).click();
+    await expect(getHeading(second)).toHaveValue('Heading');
+    await expect(getHeading(third)).toHaveValue('Heading');
+    await third.mouse.up();
+    const area = (await page.getByRole('tabpanel').boundingBox())!;
+    await page.mouse.move(area.x + area.width * 0.6, area.y + area.height * 0.35);
+    await expect(second.getByRole('tabpanel').getByText('Founder One', { exact: true })).toBeVisible();
+    await expect(third.getByRole('tabpanel').getByText('Founder One', { exact: true })).toBeVisible();
+    const sent = page.waitForResponse((response) => response.request().method() === 'PATCH' && response.url().endsWith('/canvas'));
+    allowPatch();
+    expect((await sent).ok()).toBeTruthy();
+    await expect(page.getByText('Created by Founder One')).toBeVisible();
+    await second.getByRole('button', { name: 'Sticky note' }).click();
+    await expect(second.getByText('Created by Founder Two')).toBeVisible();
+
+    online = false;
+    await closeThird?.();
+    await expect(members(page).getByRole('listitem')).toHaveCount(1);
+    await third.route(endpoint, (route) => route.request().method() === 'PATCH' ? route.abort() : route.continue());
+    await third.getByRole('button', { name: 'Sticky note' }).click();
+    await expect(third.getByRole('alert')).toContainText('Your draft is kept in this browser');
+    await getHeading(second).fill('Changed while you were away');
+    await expect(getHeading(page)).toHaveValue('Changed while you were away');
+    online = true;
+    await third.unroute(endpoint);
+    await expect(members(third).getByRole('listitem')).toHaveCount(2);
+    await expect(getHeading(third)).toHaveValue('Changed while you were away');
+    await expect(third.getByText('Created by Founder Three')).toBeVisible();
+
+    await third.reload();
+    await expect(getHeading(third)).toHaveValue('Changed while you were away');
+    await expect(members(third).getByRole('listitem')).toHaveCount(2);
+  } finally {
+    allowPatch();
+    await second.close();
+    await third.close();
+  }
+});
+
+test('saves native shapes, drawing, and connectors with undo and redo', async ({ page, baseURL }) => {
+  await openProject(page, baseURL!, 'Brainstorming tools', '192.0.2.36');
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.getByRole('button', { name: 'Hide PDF' }).click();
+  const projectId = new URL(page.url()).pathname.split('/').at(-1);
+  const project = await (await page.request.get('/api/projects/' + projectId)).json();
+  const endpoint = '/api/projects/' + projectId + '/tabs/' + project.tabs[0].id + '/canvas';
+  const board = page.getByRole('tabpanel');
+  type Element = { id: string; type: string; x: number; isDeleted: boolean; startBinding?: { elementId: string }; endBinding?: { elementId: string } };
+  async function scene() {
+    const { records } = await (await page.request.get(endpoint)).json() as { records: { element: Element }[] };
+    return records.map(({ element }) => element).filter((element) => !element.isDeleted);
+  }
+  async function draw(tool: string, from: [number, number], to: [number, number]) {
+    const radio = page.getByRole('radio', { name: tool, exact: true });
+    await board.locator('label').filter({ has: radio }).click();
+    const area = (await board.boundingBox())!;
+    await page.mouse.move(area.x + area.width * from[0], area.y + area.height * from[1]);
+    await page.mouse.down();
+    await page.mouse.move(area.x + area.width * to[0], area.y + area.height * to[1], { steps: 9 });
+    await page.mouse.up();
+  }
+  await draw('Rectangle', [0.27, 0.33], [0.39, 0.48]);
+  await draw('Ellipse', [0.61, 0.33], [0.73, 0.48]);
+  await draw('Diamond', [0.45, 0.57], [0.55, 0.73]);
+  await draw('Arrow', [0.39, 0.405], [0.61, 0.405]);
+  await draw('Draw', [0.62, 0.64], [0.76, 0.73]);
+  await expect.poll(async () => (await scene()).map(({ type }) => type).sort()).toEqual(['arrow', 'diamond', 'ellipse', 'freedraw', 'rectangle']);
+  const before = await scene();
+  const rectangle = before.find(({ type }) => type === 'rectangle')!;
+  const ellipse = before.find(({ type }) => type === 'ellipse')!;
+  const arrow = before.find(({ type }) => type === 'arrow')!;
+  expect(arrow.startBinding?.elementId).toBe(rectangle.id);
+  expect(arrow.endBinding?.elementId).toBe(ellipse.id);
+  await page.getByRole('button', { name: 'Undo', exact: true }).click();
+  await expect.poll(async () => (await scene()).some(({ type }) => type === 'freedraw')).toBe(false);
+  await page.getByRole('button', { name: 'Redo', exact: true }).click();
+  await expect.poll(async () => (await scene()).some(({ type }) => type === 'freedraw')).toBe(true);
+  const selection = page.getByRole('radio', { name: /^Selection/ });
+  await board.locator('label').filter({ has: selection }).click();
+  const area = (await board.boundingBox())!;
+  await page.mouse.move(area.x + area.width * 0.33, area.y + area.height * 0.33);
+  await page.mouse.down();
+  await page.mouse.move(area.x + area.width * 0.37, area.y + area.height * 0.27, { steps: 8 });
+  await page.mouse.up();
+  await expect.poll(async () => (await scene()).find(({ id }) => id === rectangle.id)?.x).toBeGreaterThan(rectangle.x + 20);
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Fit view' })).toBeEnabled();
+  await page.getByRole('button', { name: 'Fit view' }).click();
+  const movedArrow = (await scene()).find(({ id }) => id === arrow.id)!;
+  expect(movedArrow.startBinding?.elementId).toBe(rectangle.id);
+  expect(movedArrow.endBinding?.elementId).toBe(ellipse.id);
+  expect(movedArrow.x).not.toBe(arrow.x);
+
+  await board.click({ position: { x: 350, y: 110 } });
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.press('ControlOrMeta+c');
+  const copied = await page.evaluate(async () => JSON.parse(await navigator.clipboard.readText()) as { elements: Element[] });
+  expect(copied.elements).toHaveLength(5);
+  await openProject(page, baseURL!, 'Shared clipboard destination', '192.0.2.37');
+  const destination = await (await page.request.get('/api' + new URL(page.url()).pathname)).json();
+  const destinationEndpoint = '/api/projects/' + destination.id + '/tabs/' + destination.tabs[0].id + '/canvas';
+  await board.getByRole('radio', { name: 'Rectangle', exact: true }).waitFor();
+  await board.click({ position: { x: 350, y: 180 } });
+  await page.keyboard.press('ControlOrMeta+v');
+  await expect.poll(async () => (await (await page.request.get(destinationEndpoint)).json()).records.length).toBe(5);
+  const { records } = await (await page.request.get(destinationEndpoint)).json() as { records: { element: Element }[] };
+  expect(records.every(({ element }) => !before.some(({ id }) => id === element.id))).toBeTruthy();
+  expect(await scene()).toHaveLength(5);
+});
+
+test('same-element conflict keeps the losing draft through reload and allows returning to shared work', async ({ page, browser, baseURL }) => {
+  await openProject(page, baseURL!, 'Canvas conflict recovery', '192.0.2.34');
+  const teammate = await browser.newPage();
+  const endpoint = '**/tabs/*/canvas';
+  const heading = (founder: Page) => founder.getByRole('textbox', { name: 'Heading' });
+  let release = () => {};
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  try {
+    await teammate.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+    await page.getByRole('button', { name: 'Text block' }).click();
+    await expect(page.getByText('Created by Founder One')).toBeVisible();
+    expect((await teammate.request.post('/api/auth/login', {
+      headers: { Origin: baseURL!, 'X-Forwarded-For': '192.0.2.35' },
+      data: { email: 'two@example.test', password: 'disposable-test-password' },
+    })).status()).toBe(204);
+    await teammate.goto(page.url());
+    await expect(heading(teammate)).toHaveValue('Heading');
+    await teammate.route(endpoint, async (route) => {
+      if (route.request().method() === 'PATCH') await gate;
+      await route.continue();
+    });
+    await heading(teammate).fill('My private draft');
+    const accepted = page.waitForResponse((response) => response.request().method() === 'PATCH' && response.url().endsWith('/canvas'));
+    await heading(page).fill('Shared decision');
+    expect((await accepted).ok()).toBeTruthy();
+    release();
+    await expect(teammate.getByRole('alert')).toContainText('A teammate changed this canvas');
+    await expect(heading(teammate)).toHaveValue('My private draft');
+    await teammate.reload();
+    await expect(teammate.getByRole('alert')).toContainText('A teammate changed this canvas');
+    await expect(heading(teammate)).toHaveValue('My private draft');
+    await teammate.getByRole('button', { name: 'Preview shared canvas' }).click();
+    await expect(heading(teammate)).toHaveValue('Shared decision');
+    await teammate.getByRole('button', { name: 'Keep draft and continue' }).click();
+    await expect(teammate.getByRole('button', { name: 'Copy saved draft' })).toBeVisible();
+    await teammate.getByRole('button', { name: 'Copy saved draft' }).click();
+    await teammate.getByRole('tab', { name: 'Ideas' }).click();
+    const newBoard = teammate.getByRole('tabpanel');
+    await newBoard.getByRole('radio', { name: 'Rectangle', exact: true }).waitFor();
+    await newBoard.click({ position: { x: 350, y: 180 } });
+    await teammate.keyboard.press('ControlOrMeta+v');
+    await expect(heading(teammate)).toHaveValue('My private draft');
+    await teammate.getByRole('tab', { name: 'Research notes' }).click();
+    await expect(heading(teammate)).toHaveValue('Shared decision');
+  } finally {
+    release();
+    await teammate.close();
+  }
+});
+
+test('recovers an unsaved draft after a teammate removes its tab and the project reloads', async ({ page, browser, baseURL }) => {
+  await openProject(page, baseURL!, 'Removed tab recovery', '192.0.2.38');
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  const projectUrl = page.url();
+  const projectPath = '/api' + new URL(projectUrl).pathname;
+  const project = await (await page.request.get(projectPath)).json();
+  const tabId = project.tabs.find(({ name }: { name: string }) => name === 'Ideas').id;
+  const canvasPath = projectPath + '/tabs/' + tabId + '/canvas';
+  const teammate = await browser.newPage();
+  let release = () => {};
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+
+  try {
+    await page.getByRole('tab', { name: 'Ideas' }).click();
+    await expect(page.getByRole('button', { name: 'Text block' })).toBeEnabled();
+    await page.route('**' + canvasPath, async (route) => {
+      if (route.request().method() === 'PATCH') await gate;
+      await route.continue();
+    });
+    const requested = page.waitForRequest((request) => request.method() === 'PATCH' && request.url().endsWith(canvasPath));
+    await page.getByRole('button', { name: 'Text block' }).click();
+    const heading = page.getByRole('textbox', { name: 'Heading' });
+    await heading.fill('Unsaved ideas worth keeping');
+    await requested;
+
+    expect((await teammate.request.post('/api/auth/login', {
+      headers: { Origin: baseURL!, 'X-Forwarded-For': '192.0.2.39' },
+      data: { email: 'two@example.test', password: 'disposable-test-password' },
+    })).status()).toBe(204);
+    const { csrf_token } = await (await teammate.request.get('/api/auth/session')).json();
+    expect((await teammate.request.patch(projectPath + '/tabs', {
+      headers: { Origin: baseURL!, 'X-SAM-CSRF': csrf_token },
+      data: { action: 'delete', tab_id: tabId, revision: project.tabs_revision },
+    })).status()).toBe(200);
+    release();
+    await expect(page.getByRole('alert')).toContainText('This tab was removed');
+    await expect(heading).toHaveValue('Unsaved ideas worth keeping');
+    await expect(heading).not.toBeEditable();
+    await expect(page.getByRole('button', { name: 'Copy draft elements' })).toBeVisible();
+
+    await page.reload();
+    await expect(page.getByRole('tab', { name: 'Ideas' })).toHaveCount(0);
+    await page.getByText('Draft from a removed canvas tab', { exact: true }).click();
+    const recovery = page.locator('.removed-canvas-drafts');
+    await expect(recovery.getByText('Ideas', { exact: true })).toBeVisible();
+    await recovery.getByRole('button', { name: 'Copy draft', exact: true }).click();
+    await expect(recovery.getByRole('status')).toContainText('Draft copied');
+    await page.getByText('Draft from a removed canvas tab', { exact: true }).click();
+
+    const board = page.getByRole('tabpanel');
+    await board.getByRole('radio', { name: 'Rectangle', exact: true }).waitFor();
+    await board.click({ position: { x: 350, y: 180 } });
+    await page.keyboard.press('ControlOrMeta+v');
+    await expect(heading).toHaveValue('Unsaved ideas worth keeping');
+    await expect(page.getByText('Created by Founder One')).toBeVisible();
+
+    await page.getByRole('button', { name: 'Sign out' }).click();
+    await expect(page).toHaveURL(/\/sign-in$/);
+    expect((await page.request.post('/api/auth/login', {
+      headers: { Origin: baseURL!, 'X-Forwarded-For': '192.0.2.40' },
+      data: { email: 'three@example.test', password: 'disposable-test-password' },
+    })).status()).toBe(204);
+    await page.goto(projectUrl);
+    await expect(heading).toHaveValue('Unsaved ideas worth keeping');
+    await expect(page.getByText('Draft from a removed canvas tab', { exact: true })).toHaveCount(0);
+  } finally {
+    release();
+    await teammate.close();
   }
 });

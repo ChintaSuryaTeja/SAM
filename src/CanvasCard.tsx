@@ -3,6 +3,7 @@ import { reference, type Card, type Checklist, type Quote } from './scene';
 
 type Props = {
   card: Card;
+  readOnly?: boolean;
   onChange: (card: Card) => void;
   onOpenSource?: (source: Quote['source']) => void;
 };
@@ -13,7 +14,7 @@ function keepInputOnCard(event: KeyboardEvent | PointerEvent): void {
   }
 }
 
-export function CanvasCard({ card, onChange, onOpenSource }: Props) {
+export function CanvasCard({ card, readOnly, onChange, onOpenSource }: Props) {
   const bindings = { onPointerDown: keepInputOnCard, onKeyDown: keepInputOnCard };
 
   if (card.kind === 'quote') {
@@ -39,9 +40,9 @@ export function CanvasCard({ card, onChange, onOpenSource }: Props) {
         <ul>
           {card.rows.map((row, index) => (
             <li key={row.id}>
-              <input type="checkbox" aria-label={`Complete item ${index + 1}`} checked={row.checked}
+              <input type="checkbox" aria-label={`Complete item ${index + 1}`} checked={row.checked} disabled={readOnly}
                 onChange={(event) => updateRow(row.id, { checked: event.target.checked })} />
-              <input className="card-input" aria-label={`Checklist item ${index + 1}`} value={row.label}
+              <input className="card-input" aria-label={`Checklist item ${index + 1}`} value={row.label} readOnly={readOnly}
                 onChange={(event) => updateRow(row.id, { label: event.target.value })} />
             </li>
           ))}
@@ -54,11 +55,11 @@ export function CanvasCard({ card, onChange, onOpenSource }: Props) {
   return (
     <article className="canvas-card text-card" aria-label="Rich text" {...bindings}>
       <div className="card-label">Text block</div>
-      <h3><input className="card-input" aria-label="Heading" value={card.heading}
+      <h3><input className="card-input" aria-label="Heading" value={card.heading} readOnly={readOnly}
         onChange={(event) => onChange({ ...card, heading: event.target.value })} /></h3>
-      <p><strong><input className="card-input" aria-label="Bold text" value={card.emphasis}
+      <p><strong><input className="card-input" aria-label="Bold text" value={card.emphasis} readOnly={readOnly}
         onChange={(event) => onChange({ ...card, emphasis: event.target.value })} /></strong></p>
-      <ul><li><input className="card-input" aria-label="Bullet text" value={card.bullet}
+      <ul><li><input className="card-input" aria-label="Bullet text" value={card.bullet} readOnly={readOnly}
         onChange={(event) => onChange({ ...card, bullet: event.target.value })} /></li></ul>
     </article>
   );
