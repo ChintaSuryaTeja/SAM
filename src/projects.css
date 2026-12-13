@@ -11,7 +11,7 @@
 .app-header.projects-header { padding-inline: max(24px, calc((100vw - 1152px) / 2)); }
 .projects-main { max-width: 1200px; margin-inline: auto; padding: clamp(32px, 7vw, 80px) 24px 36px; }
 .projects-heading { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-bottom: 27px; }
-.projects-heading h1, .project-detail h1 {
+.projects-heading h1 {
   margin: 0; font-size: clamp(36px, 5.4vw, 61px); font-weight: 680; line-height: 1.05; letter-spacing: -.065em;
   overflow-wrap: anywhere;
 }
@@ -125,15 +125,6 @@
 .archive-description strong { color: var(--ink); }
 
 .project-detail { max-width: 840px; }
-.project-detail-heading { margin-block: 28px 36px; }
-.project-detail-heading > p { margin: 12px 0 16px; color: var(--muted); font-size: 16px; line-height: 1.55; overflow-wrap: anywhere; }
-.project-detail-heading .project-byline { justify-content: start; }
-.project-detail-section { border-top: 1px solid var(--rule); padding: 20px 0 24px; }
-.project-detail-section h2 { margin: 0 0 14px; font-size: 17px; font-weight: 650; }
-.project-reference { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.project-reference .project-document { align-self: center; font-size: 15px; }
-.project-tab-list { display: flex; flex-wrap: wrap; gap: 8px; padding: 0; margin: 0; list-style: none; }
-.project-tab-list li { border: 1px solid var(--rule); padding: 6px 10px; border-radius: 4px; font-size: 13px; }
 
 @media (max-width: 580px) {
   .projects-main, .app-header.projects-header { padding-inline: 18px; }

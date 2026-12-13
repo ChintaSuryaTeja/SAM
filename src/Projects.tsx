@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { AccountControls, type SessionProps } from './AccountControls';
 import { Wordmark } from './SignIn';
+import type { WorkspaceTab } from './WorkspaceTabs';
 import './projects.css';
 
 type Project = {
@@ -12,16 +13,24 @@ type Project = {
   last_editor: { display_name: string; avatar_color: string };
 };
 
-type ProjectDetail = Project & {
+export type ProjectDetail = Project & {
   pdf_url: string;
   archived_at: string | null;
-  tabs: { id: string; name: string }[];
+  tabs_revision: number;
+  tabs: WorkspaceTab[];
 };
 
+const ProjectWorkspace = lazy(() => import('./ProjectWorkspace'));
 const MAX_PDF_BYTES = 50 * 1024 * 1024;
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 
-async function projectRequest(path: string, init?: RequestInit): Promise<Response> {
+export class ProjectRequestError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
+}
+
+export async function projectRequest(path: string, init?: RequestInit): Promise<Response> {
   const response = await fetch(`/api/projects${path}`, init);
   if (response.status === 401) {
     window.location.replace('/sign-in');
@@ -30,12 +39,12 @@ async function projectRequest(path: string, init?: RequestInit): Promise<Respons
   if (response.status === 413) throw new Error('Choose a PDF that is 50 MiB or smaller.');
   if (!response.ok) {
     const data = await response.json().catch(() => null);
-    throw new Error(typeof data?.detail === 'string' ? data.detail : 'Could not reach the project service. Try again.');
+    throw new ProjectRequestError(typeof data?.detail === 'string' ? data.detail : 'Could not reach the project service. Try again.', response.status);
   }
   return response;
 }
 
-function errorText(error: unknown, fallback: string) {
+export function errorText(error: unknown, fallback: string) {
   return error instanceof Error && !(error instanceof TypeError) ? error.message : fallback;
 }
 
@@ -105,7 +114,7 @@ function ProjectCard({ project, onArchive }: { project: Project; onArchive: () =
   );
 }
 
-function ProjectDialog({ title, busy, onDismiss, children }: {
+export function ProjectDialog({ title, busy, onDismiss, children }: {
   title: string; busy: boolean; onDismiss: () => void; children: ReactNode;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -267,6 +276,8 @@ export function Dashboard(props: SessionProps) {
 
 export function ProjectPage({ id, ...props }: SessionProps & { id: string }) {
   const { value: project, error, reload } = useProjects<ProjectDetail>(`/${encodeURIComponent(id)}`);
+  const loading = <main className="session-status" role="status">Opening project…</main>;
+  if (project) return <Suspense fallback={loading}><ProjectWorkspace key={project.id} initialProject={project} {...props} /></Suspense>;
   return (
     <div className="projects-shell">
       <ProjectHeader {...props} />
@@ -274,26 +285,7 @@ export function ProjectPage({ id, ...props }: SessionProps & { id: string }) {
         <a className="projects-back" href="/">← All projects</a>
         {error ? <div className="projects-state"><p role="alert">{error}</p>
           {error !== 'Project not found' && <button type="button" className="secondary-button" onClick={reload}>Try again</button>}</div>
-          : !project ? <div className="projects-state" role="status">Loading project…</div>
-          : <>
-            <div className="project-detail-heading">
-              <h1>{project.name}</h1>
-              <p>{project.problem_statement}</p>
-              {project.archived_at && <p className="project-notice">Archived project</p>}
-              <ProjectEditor project={project} />
-            </div>
-            <section className="project-detail-section" aria-labelledby="reference-heading">
-              <h2 id="reference-heading">Reference PDF</h2>
-              <div className="project-reference">
-                <span className="project-document"><DocumentIcon /><span>{project.pdf_title}</span></span>
-                <a className="project-primary" href={project.pdf_url} target="_blank" rel="noopener noreferrer">Open PDF <span aria-hidden="true">↗</span></a>
-              </div>
-            </section>
-            <section className="project-detail-section" aria-labelledby="tabs-heading">
-              <h2 id="tabs-heading">Project tabs</h2>
-              <ul className="project-tab-list">{project.tabs.map((tab) => <li key={tab.id}>{tab.name}</li>)}</ul>
-            </section>
-          </>}
+          : <div className="projects-state" role="status">Loading project…</div>}
       </main>
     </div>
   );

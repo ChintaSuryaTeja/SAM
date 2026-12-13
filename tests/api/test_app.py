@@ -376,6 +376,110 @@ async def test_project_creation_sharing_search_and_archiving(
 
 
 @pytest.mark.anyio
+async def test_tab_changes_are_private_ordered_and_revision_checked(
+    settings: Settings,
+) -> None:
+    collection = "/api/projects"
+    source = (SAMPLE_FOLDER / "field-notes.pdf").read_bytes()
+    files = {"pdf": ("field-notes.pdf", source, "application/pdf")}
+    async with (
+        browser(settings) as founder,
+        browser(settings) as teammate,
+        browser(settings) as visitor,
+    ):
+        headers = await mutation_headers(founder)
+        teammate_headers = await mutation_headers(teammate, TEST_MEMBERS[1][0])
+        created = await founder.post(
+            collection, data=project_form(), files=files, headers=headers
+        )
+        assert created.status_code == 201
+        project = created.json()
+        other = await founder.post(
+            collection, data=project_form(), files=files, headers=headers
+        )
+        assert other.status_code == 201
+        path = f"{collection}/{project['id']}"
+        tabs_path = f"{path}/tabs"
+        action = {"action": "add", "name": "  Decisions  ", "revision": 0}
+
+        assert (await visitor.patch(tabs_path, json=action)).status_code == 401
+        assert (
+            await founder.patch(tabs_path, json=action, headers={"Origin": ORIGIN})
+        ).status_code == 403
+        assert (
+            await founder.patch(
+                tabs_path, json={**action, "name": "   "}, headers=headers
+            )
+        ).status_code == 422
+        added = await teammate.patch(tabs_path, json=action, headers=teammate_headers)
+        assert added.status_code == 200
+        detail = added.json()
+        assert detail["last_editor"]["display_name"] == "Founder Two"
+        assert detail["tabs_revision"] == 1
+        assert detail["tabs"][:-1] == project["tabs"]
+        tab = detail["tabs"][-1]
+        assert tab["name"] == "Decisions"
+
+        rename = {"action": "rename", "tab_id": tab["id"], "revision": 1}
+        responses = await gather(
+            founder.patch(
+                tabs_path, json={**rename, "name": "Decision log"}, headers=headers
+            ),
+            teammate.patch(
+                tabs_path,
+                json={**rename, "name": "Open decisions"},
+                headers=teammate_headers,
+            ),
+        )
+        assert sorted(response.status_code for response in responses) == [200, 409]
+        renamed = next(
+            response.json() for response in responses if response.status_code == 200
+        )
+        assert renamed["tabs_revision"] == 2 and renamed["tabs"][-1]["id"] == tab["id"]
+        assert (await founder.get(path)).json() == renamed
+
+        move = {
+            "action": "move",
+            "tab_id": tab["id"],
+            "revision": 2,
+            "direction": "left",
+        }
+        foreign = {**move, "tab_id": other.json()["tabs"][0]["id"]}
+        assert (
+            await founder.patch(tabs_path, json=foreign, headers=headers)
+        ).status_code == 404
+        moved = await founder.patch(tabs_path, json=move, headers=headers)
+        assert moved.status_code == 200
+        current = moved.json()
+        assert current["tabs"] == renamed["tabs"][:-2] + renamed["tabs"][-2:][::-1]
+
+        for removed in current["tabs"][1:]:
+            deleted = await founder.patch(
+                tabs_path,
+                headers=headers,
+                json={
+                    "action": "delete",
+                    "tab_id": removed["id"],
+                    "revision": current["tabs_revision"],
+                },
+            )
+            assert deleted.status_code == 200
+            current = deleted.json()
+        assert current["tabs"] == project["tabs"][:1]
+        reject_last = await founder.patch(
+            tabs_path,
+            headers=headers,
+            json={
+                "action": "delete",
+                "tab_id": current["tabs"][0]["id"],
+                "revision": current["tabs_revision"],
+            },
+        )
+        assert reject_last.status_code == 422
+        assert (await teammate.get(path)).json() == current
+
+
+@pytest.mark.anyio
 async def test_pdf_validation_and_image_only_documents(
     settings: Settings, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -1,10 +1,13 @@
-import { useRef, useState, type KeyboardEvent } from 'react';
+import { useRef, useState } from 'react';
 import type { ExcalidrawImperativeAPI } from '@excalidraw/excalidraw/types';
 import { AccountControls, type SessionProps } from './AccountControls';
 import { Canvas } from './Canvas';
 import { ReferencePane } from './ReferencePane';
 import { Wordmark } from './SignIn';
-import { addCard, checklist, reference, tabs, type Card, type Quote, type Tab } from './scene';
+import { addCard, checklist, initialScene, reference, sceneKey, tabs, type Card, type Quote, type Tab } from './scene';
+import { WorkspaceTabs, workspaceTabId } from './WorkspaceTabs';
+
+const prototypeTabs = tabs.map((name, index) => ({ id: String(index), name }));
 
 export function App({ member, csrfToken }: SessionProps) {
   const [tab, setTab] = useState<Tab>('Research notes');
@@ -28,16 +31,7 @@ export function App({ member, csrfToken }: SessionProps) {
     setTab(next);
   }
 
-  function navigateTabs(event: KeyboardEvent<HTMLButtonElement>) {
-    const direction = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
-    if (!direction && event.key !== 'Home' && event.key !== 'End') return;
-    event.preventDefault();
-
-    const relativeIndex = (tabs.indexOf(tab) + (direction ?? 0) + tabs.length) % tabs.length;
-    const index = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : relativeIndex;
-    selectTab(tabs[index]);
-    document.getElementById(`workspace-tab-${index}`)?.focus();
-  }
+  const active = String(tabs.indexOf(tab));
 
   return (
     <main className="app">
@@ -59,13 +53,7 @@ export function App({ member, csrfToken }: SessionProps) {
         <ReferencePane page={page} onPageChange={setPage} onQuote={insert} />
         <section className="board" aria-label="Project canvas">
           <div className="board-header">
-            <div className="board-tabs" role="tablist" aria-label="Canvas tabs">
-              {tabs.map((item, index) => (
-                <button type="button" role="tab" key={item} id={`workspace-tab-${index}`}
-                  aria-selected={tab === item} aria-controls="workspace-canvas" tabIndex={tab === item ? 0 : -1}
-                  onClick={() => selectTab(item)} onKeyDown={navigateTabs}>{item}</button>
-              ))}
-            </div>
+            <WorkspaceTabs tabs={prototypeTabs} active={active} onSelect={(id) => selectTab(tabs[Number(id)])} />
             <div className="insert-actions" aria-label="Canvas elements">
               <button type="button" className="secondary-button" disabled={!ready}
                 onClick={() => insert(checklist('New item', 'Another item'))}>
@@ -81,8 +69,9 @@ export function App({ member, csrfToken }: SessionProps) {
               </button>
             </div>
           </div>
-          <div className="canvas" id="workspace-canvas" role="tabpanel" aria-labelledby={`workspace-tab-${tabs.indexOf(tab)}`}>
-            <Canvas key={tab} tab={tab} memberId={member.id} onOpenSource={openSource} onSaveError={() => setSaveError(true)}
+          <div className="canvas" id="workspace-canvas" role="tabpanel" aria-labelledby={workspaceTabId(active)}>
+            <Canvas key={tab} name={tab} storageKey={sceneKey(tab, member.id)} emptyScene={() => initialScene(tab)}
+              onOpenSource={openSource} onSaveError={() => setSaveError(true)}
               onReady={(instance) => {
                 api.current = instance;
                 setReady(true);

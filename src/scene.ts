@@ -59,7 +59,11 @@ export function initialScene(tab: Tab): ExcalidrawInitialDataState {
     }, 324, 0),
   ] : [];
 
-  return { elements, scrollToContent: true, appState: { viewBackgroundColor: '#f5f7f1', gridSize: 20, gridModeEnabled: true } };
+  return { ...emptyScene(), elements };
+}
+
+export function emptyScene(): ExcalidrawInitialDataState {
+  return { elements: [], scrollToContent: true, appState: { viewBackgroundColor: '#f5f7f1', gridSize: 20, gridModeEnabled: true } };
 }
 
 export function sceneKey(tab: Tab, memberId: string): string {

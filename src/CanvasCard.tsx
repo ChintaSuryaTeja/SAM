@@ -4,7 +4,7 @@ import { reference, type Card, type Checklist, type Quote } from './scene';
 type Props = {
   card: Card;
   onChange: (card: Card) => void;
-  onOpenSource: (source: Quote['source']) => void;
+  onOpenSource?: (source: Quote['source']) => void;
 };
 
 function keepInputOnCard(event: KeyboardEvent | PointerEvent): void {
@@ -21,9 +21,9 @@ export function CanvasCard({ card, onChange, onOpenSource }: Props) {
       <article className="canvas-card quote-card" aria-label="PDF quote" {...bindings}>
         <div className="card-label">Source quote</div>
         <blockquote>{card.text}</blockquote>
-        <button className="source-link" type="button" onClick={() => onOpenSource(card.source)}>
+        {onOpenSource && <button className="source-link" type="button" onClick={() => onOpenSource(card.source)}>
           {reference.title} · p. {card.source.page} <span aria-hidden="true">↗</span>
-        </button>
+        </button>}
       </article>
     );
   }

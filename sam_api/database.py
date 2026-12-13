@@ -63,6 +63,7 @@ class Project(Base):
     pdf_file_id: Mapped[str] = mapped_column(ForeignKey("stored_files.id"), unique=True)
     request_id: Mapped[UUID]
     request_digest: Mapped[str] = mapped_column(String(64))
+    tabs_revision: Mapped[int] = mapped_column(server_default="0")
     created_by_id: Mapped[UUID] = mapped_column(ForeignKey("members.id"))
     updated_by_id: Mapped[UUID] = mapped_column(ForeignKey("members.id"))
     created_at: Mapped[datetime] = mapped_column(

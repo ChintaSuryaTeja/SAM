@@ -3,31 +3,32 @@ import type { ExcalidrawImperativeAPI, ExcalidrawInitialDataState, ExcalidrawPro
 import { useRef, useState } from 'react';
 import '@excalidraw/excalidraw/index.css';
 import { CanvasCard } from './CanvasCard';
-import { cardLink, getCard, initialScene, sceneKey, updateCard, type Quote, type Tab } from './scene';
+import { cardLink, getCard, updateCard, type Quote } from './scene';
 
 type Props = {
-  tab: Tab;
-  memberId: string;
-  onReady: (api: ExcalidrawImperativeAPI) => void;
-  onOpenSource: (source: Quote['source']) => void;
+  name: string;
+  storageKey: string;
+  emptyScene: () => ExcalidrawInitialDataState;
+  onReady?: (api: ExcalidrawImperativeAPI) => void;
+  onOpenSource?: (source: Quote['source']) => void;
   onSaveError: () => void;
 };
 
-function readScene(tab: Tab, memberId: string): ExcalidrawInitialDataState {
+function readScene(storageKey: string, emptyScene: Props['emptyScene']): ExcalidrawInitialDataState {
   try {
-    const json = localStorage.getItem(sceneKey(tab, memberId));
+    const json = localStorage.getItem(storageKey);
     if (json) {
       const scene = JSON.parse(json) as ExcalidrawInitialDataState;
       if (scene && Array.isArray(scene.elements)) return { ...scene, scrollToContent: true };
     }
   } catch {
-    // Fall back to the sample scene if the saved data is unavailable.
+    // Fall back to the initial scene if the saved data is unavailable.
   }
-  return initialScene(tab);
+  return emptyScene();
 }
 
-export function Canvas({ tab, memberId, onReady, onOpenSource, onSaveError }: Props) {
-  const [scene] = useState(() => readScene(tab, memberId));
+export function Canvas({ name, storageKey, emptyScene, onReady, onOpenSource, onSaveError }: Props) {
+  const [scene] = useState(() => readScene(storageKey, emptyScene));
   const api = useRef<ExcalidrawImperativeAPI | null>(null);
   const lastSaved = useRef('');
   const framed = useRef(false);
@@ -44,7 +45,7 @@ export function Canvas({ tab, memberId, onReady, onOpenSource, onSaveError }: Pr
     if (json === lastSaved.current) return;
 
     try {
-      localStorage.setItem(sceneKey(tab, memberId), json);
+      localStorage.setItem(storageKey, json);
       lastSaved.current = json;
     } catch {
       onSaveError();
@@ -53,12 +54,12 @@ export function Canvas({ tab, memberId, onReady, onOpenSource, onSaveError }: Pr
 
   return (
     <Excalidraw
-      name={tab}
+      name={name}
       gridModeEnabled
       initialData={scene}
       excalidrawAPI={(instance) => {
         api.current = instance;
-        onReady(instance);
+        onReady?.(instance);
       }}
       onChange={save}
       validateEmbeddable={(link) => link === cardLink}
@@ -66,7 +67,7 @@ export function Canvas({ tab, memberId, onReady, onOpenSource, onSaveError }: Pr
         if (element.link !== cardLink) return;
         event.preventDefault();
         const card = getCard(element);
-        if (card?.kind === 'quote') onOpenSource(card.source);
+        if (card?.kind === 'quote') onOpenSource?.(card.source);
       }}
       renderEmbeddable={(element) => {
         const card = getCard(element);

@@ -1,15 +1,15 @@
 import json
 import logging
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Sequence
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
-from typing import BinaryIO
+from typing import Annotated, BinaryIO, Literal, cast
 from uuid import UUID, uuid4
 
 from anyio import sleep, to_thread
 from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import APIRouter, HTTPException, Query, Request, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from pypdf import PdfReader
 from pypdf.errors import PyPdfError
 from sqlalchemy import select, update
@@ -51,7 +51,39 @@ class TabSummary(BaseModel):
 class ProjectDetail(ProjectSummary):
     pdf_url: str
     archived_at: datetime | None
+    tabs_revision: int
     tabs: list[TabSummary]
+
+
+class TabEdit(BaseModel):
+    revision: int = Field(ge=0, strict=True)
+
+
+class AddTab(TabEdit):
+    action: Literal["add"]
+    name: str = Field(max_length=80)
+
+
+class RenameTab(TabEdit):
+    action: Literal["rename"]
+    tab_id: UUID
+    name: str = Field(max_length=80)
+
+
+class MoveTab(TabEdit):
+    action: Literal["move"]
+    tab_id: UUID
+    direction: Literal["left", "right"]
+
+
+class DeleteTab(TabEdit):
+    action: Literal["delete"]
+    tab_id: UUID
+
+
+TabChange = Annotated[
+    AddTab | RenameTab | MoveTab | DeleteTab, Field(discriminator="action")
+]
 
 
 def summary(project: Project, editor: Member) -> ProjectSummary:
@@ -60,7 +92,7 @@ def summary(project: Project, editor: Member) -> ProjectSummary:
         name=project.name,
         problem_statement=project.problem_statement,
         pdf_title=project.pdf_title,
-        updated_at=project.updated_at,
+        updated_at=project.updated_at.astimezone(UTC),
         last_editor=Editor(
             display_name=editor.display_name, avatar_color=editor.avatar_color
         ),
@@ -68,29 +100,105 @@ def summary(project: Project, editor: Member) -> ProjectSummary:
 
 
 def project_detail(db: Session, project_id: UUID) -> ProjectDetail:
-    row = db.execute(
-        select(Project, Member)
-        .join(Member, Project.updated_by_id == Member.id)
-        .where(Project.id == project_id)
-    ).one_or_none()
-    if row is None:
-        raise HTTPException(404, "Project not found")
-    project, editor = row
-    tabs = db.scalars(
-        select(ProjectTab)
-        .where(ProjectTab.project_id == project_id)
-        .order_by(ProjectTab.position)
+    # The outer join can return a null tab even though the ORM model is non-nullable.
+    rows = cast(
+        Sequence[tuple[Project, Member, ProjectTab | None]],
+        db.execute(
+            select(Project, Member, ProjectTab)
+            .join(Member, Project.updated_by_id == Member.id)
+            .outerjoin(ProjectTab, ProjectTab.project_id == Project.id)
+            .where(Project.id == project_id)
+            .order_by(ProjectTab.position)
+        ).all(),
     )
+    if not rows:
+        raise HTTPException(404, "Project not found")
+    project, editor, _ = rows[0]
     return ProjectDetail(
         **summary(project, editor).model_dump(),
         pdf_url=f"/api/files/{project.pdf_file_id}",
         archived_at=project.archived_at,
-        tabs=[TabSummary(id=tab.id, name=tab.name) for tab in tabs],
+        tabs_revision=project.tabs_revision,
+        tabs=[
+            TabSummary(id=tab.id, name=tab.name)
+            for _, _, tab in rows
+            if tab is not None
+        ],
     )
 
 
 def clean_line(value: str) -> str:
     return " ".join(value.replace("\x00", " ").split())
+
+
+def tab_name(value: str) -> str:
+    name = clean_line(value)
+    if not name:
+        raise HTTPException(422, "Enter a tab name.")
+    return name
+
+
+def change_tabs(
+    db: Session, project_id: UUID, member_id: UUID, change: TabChange
+) -> ProjectDetail:
+    project = db.get(Project, project_id, with_for_update=True)
+    if project is None:
+        raise HTTPException(404, "Project not found")
+    if change.revision != project.tabs_revision:
+        raise HTTPException(
+            409, "A teammate changed the tabs. Review the latest tabs and try again."
+        )
+
+    tabs = db.scalars(
+        select(ProjectTab)
+        .where(ProjectTab.project_id == project_id)
+        .order_by(ProjectTab.position)
+    ).all()
+    next_position = tabs[-1].position + 1 if tabs else 0
+    if isinstance(change, AddTab):
+        db.add(
+            ProjectTab(
+                project_id=project_id,
+                name=tab_name(change.name),
+                position=next_position,
+            )
+        )
+    else:
+        index = next(
+            (index for index, tab in enumerate(tabs) if tab.id == change.tab_id), None
+        )
+        if index is None:
+            raise HTTPException(404, "Tab not found")
+        tab = tabs[index]
+        if isinstance(change, RenameTab):
+            tab.name = tab_name(change.name)
+        elif isinstance(change, MoveTab):
+            adjacent = index + (-1 if change.direction == "left" else 1)
+            if not 0 <= adjacent < len(tabs):
+                raise HTTPException(
+                    422, "The tab is already at the end of the list in that direction."
+                )
+            neighbor = tabs[adjacent]
+            old_position = tab.position
+            destination = neighbor.position
+            # Vacate both positions in sequence to satisfy the unique constraint.
+            tab.position = next_position
+            db.flush()
+            neighbor.position = old_position
+            db.flush()
+            tab.position = destination
+        else:
+            if len(tabs) == 1:
+                raise HTTPException(422, "Keep at least one tab in the project.")
+            db.delete(tab)
+
+    project.tabs_revision += 1
+    project.updated_by_id = member_id
+    project.updated_at = datetime.now(UTC)
+    db.flush()
+    detail = project_detail(db, project_id)
+    db.commit()
+    return detail
 
 
 def read_pdf(file: BinaryIO, filename: str) -> str:
@@ -336,6 +444,12 @@ def project_routes(storage: UploadStorage) -> APIRouter:
     @router.get("/{project_id}")
     def get_project(project_id: UUID, db: Database) -> ProjectDetail:
         return project_detail(db, project_id)
+
+    @router.patch("/{project_id}/tabs")
+    def edit_tabs(
+        project_id: UUID, change: TabChange, db: Database, identity: CurrentIdentity
+    ) -> ProjectDetail:
+        return change_tabs(db, project_id, identity.member.id, change)
 
     @router.post("", status_code=201)
     async def add_project(

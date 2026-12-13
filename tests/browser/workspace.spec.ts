@@ -1,11 +1,18 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type BrowserContext } from '@playwright/test';
 
-test.beforeEach(async ({ page, baseURL }) => {
-  const response = await page.request.post('/api/auth/login', {
+let founderCookies: Awaited<ReturnType<BrowserContext['cookies']>>;
+
+test.beforeAll(async ({ request, baseURL }) => {
+  const response = await request.post('/api/auth/login', {
     headers: { Origin: baseURL! },
     data: { email: 'one@example.test', password: 'disposable-test-password' },
   });
   expect(response.status()).toBe(204);
+  founderCookies = (await request.storageState()).cookies;
+});
+
+test.beforeEach(async ({ context }) => {
+  await context.addCookies(founderCookies);
 });
 
 test('edits custom canvas cards and restores them after reload', async ({ page }) => {
