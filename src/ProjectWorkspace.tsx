@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { AccountControls, type SessionProps } from './AccountControls';
 import { projectDraftPrefix } from './canvasDrafts';
 import { ProjectCanvas } from './ProjectCanvas';
 import { ProjectDialog, ProjectRequestError, errorText, projectRequest, type ProjectDetail } from './Projects';
-import { ReferencePane } from './ReferencePane';
+import { ReferencePane, type ReferenceFile } from './ReferencePane';
 import { RemovedCanvasDrafts } from './RemovedCanvasDrafts';
+import { reference, type Quote } from './scene';
 import { Wordmark } from './SignIn';
 import { WorkspaceTabs, workspaceTabId, type WorkspaceTab } from './WorkspaceTabs';
 import type { Member } from './WorkspaceSession';
@@ -89,12 +90,19 @@ export default function ProjectWorkspace({ initialProject, member, csrfToken }: 
   const [active, setActive] = useState<string | undefined>(initialProject.tabs[0]?.id);
   const [dialog, setDialog] = useState<TabDialogState>();
   const [page, setPage] = useState(1);
+  const [quotedPdf, setQuotedPdf] = useState<{ file: ReferenceFile; page: number }>();
+  const setQuotedPage = useCallback((next: number) => {
+    setQuotedPdf((current) => current && { ...current, page: next });
+  }, []);
   const [pdfOpen, setPdfOpen] = useState(true);
   const [preferredWidth, setPreferredWidth] = useState(30);
   const [workspaceWidth, setWorkspaceWidth] = useState(0);
   const [members, setMembers] = useState<Member[]>([member]);
   const workspace = useRef<HTMLDivElement>(null);
-  const pdfFile = useMemo(() => ({ title: project.pdf_title, url: project.pdf_url }), [project.pdf_title, project.pdf_url]);
+  const insertQuote = useRef<((card: Quote) => void) | null>(null);
+  const pdfFile = useMemo(() => ({ id: project.pdf_file_id, title: project.pdf_title, url: project.pdf_url }),
+    [project.pdf_file_id, project.pdf_title, project.pdf_url]);
+  const displayedPdf = quotedPdf?.file ?? pdfFile;
   const currentTab = project.tabs.find((tab) => tab.id === active);
   const minWidth = workspaceWidth > 740 ? Math.ceil(270 / workspaceWidth * 100) : 20;
   const maxWidth = workspaceWidth > 740 ? Math.min(65, Math.floor((workspaceWidth - 369) / workspaceWidth * 100)) : 65;
@@ -168,6 +176,29 @@ export default function ProjectWorkspace({ initialProject, member, csrfToken }: 
     setPreferredWidth(Math.max(minWidth, Math.min(maxWidth, next)));
   }
 
+  function openQuoteSource(source: Quote['source']) {
+    setPdfOpen(true);
+    if (source.documentId === pdfFile.id) {
+      setQuotedPdf(undefined);
+      setPage(source.page);
+      return;
+    }
+    setQuotedPdf({
+      file: source.documentId === reference.id ? reference : {
+        id: source.documentId,
+        title: source.title ?? 'Quote source',
+        url: `/api/files/${source.documentId}`,
+      },
+      page: source.page,
+    });
+  }
+
+  function addQuote(card: Quote) {
+    if (!insertQuote.current) return false;
+    insertQuote.current(card);
+    return true;
+  }
+
   return (
     <main className="app project-workspace">
       <header className="app-header">
@@ -193,7 +224,9 @@ export default function ProjectWorkspace({ initialProject, member, csrfToken }: 
       </div>
       <div className={`workspace project-split${pdfOpen ? '' : ' pdf-hidden'}`} ref={workspace}
         style={{ '--reference-width': `${width}%` } as CSSProperties}>
-        <ReferencePane file={pdfFile} page={page} onPageChange={setPage} hidden={!pdfOpen} />
+        <ReferencePane key={displayedPdf.id} file={displayedPdf} page={quotedPdf?.page ?? page}
+          onPageChange={quotedPdf ? setQuotedPage : setPage} hidden={!pdfOpen} onQuote={addQuote}
+          onReturnToProject={quotedPdf ? () => setQuotedPdf(undefined) : undefined} />
         {pdfOpen && <div className="workspace-divider" role="separator" tabIndex={0} aria-label="Resize PDF pane"
           aria-orientation="vertical" aria-controls="project-reference" aria-valuemin={minWidth} aria-valuemax={maxWidth}
           aria-valuenow={width} aria-valuetext={`${width}% PDF pane width`}
@@ -223,7 +256,8 @@ export default function ProjectWorkspace({ initialProject, member, csrfToken }: 
           </div>
           <RemovedCanvasDrafts prefix={projectDraftPrefix(member.id, project.id)} tabs={project.tabs} />
           {currentTab && <ProjectCanvas key={currentTab.id} projectId={project.id} tab={currentTab}
-            member={member} members={members} csrfToken={csrfToken} />}
+            member={member} members={members} csrfToken={csrfToken} quoteInserter={insertQuote}
+            onOpenSource={openQuoteSource} />}
         </section>
       </div>
       {dialog && <TabDialog dialog={dialog} tabs={project.tabs} onChange={editTabs} onDismiss={() => setDialog(undefined)} />}

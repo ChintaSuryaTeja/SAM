@@ -614,6 +614,84 @@ async def test_canvas_saves_merge_by_element_and_keep_author_attribution(
 
 
 @pytest.mark.anyio
+async def test_canvas_quote_metadata_is_validated_and_preserved(
+    settings: Settings,
+) -> None:
+    sample = (SAMPLE_FOLDER / "field-notes.pdf").read_bytes()
+    async with browser(settings) as founder:
+        headers = await mutation_headers(founder)
+        project = await founder.post(
+            "/api/projects",
+            data=project_form(),
+            files={"pdf": ("field-notes.pdf", sample, "application/pdf")},
+            headers=headers,
+        )
+        assert project.status_code == 201
+        detail = project.json()
+        document_id = detail["pdf_file_id"]
+        assert detail["pdf_url"] == f"/api/files/{document_id}"
+        path = f"/api/projects/{detail['id']}/tabs/{detail['tabs'][0]['id']}/canvas"
+        source = {"documentId": document_id, "page": 2, "title": detail["pdf_title"]}
+        card = {"kind": "quote", "text": "Keep the source close.", "source": source}
+
+        def patch(quote: object, element_id: str = "quote") -> dict[str, object]:
+            return {
+                "changes": [
+                    {
+                        "base": 0,
+                        "element": {
+                            "id": element_id,
+                            "type": "embeddable",
+                            "isDeleted": False,
+                            "groupIds": [],
+                            "x": 0,
+                            "y": 0,
+                            "width": 298,
+                            "height": 168,
+                            "angle": 0,
+                            "version": 1,
+                            "versionNonce": 1,
+                            "link": "https://sam.invalid/canvas-card",
+                            "customData": {"sam": quote},
+                        },
+                    }
+                ]
+            }
+
+        for invalid in (
+            {**card, "text": " "},
+            {**card, "text": "x" * 8001},
+            {**card, "source": {**source, "documentId": "/untrusted.pdf"}},
+            {**card, "source": {**source, "page": True}},
+            {**card, "source": {**source, "page": 0}},
+            {**card, "source": {**source, "page": 1.5}},
+            {**card, "source": {"documentId": document_id, "page": 2}},
+        ):
+            assert (
+                await founder.patch(path, headers=headers, json=patch(invalid))
+            ).status_code == 422
+        assert (await founder.get(path)).json() == {"revision": 0, "records": []}
+
+        legacy = {**card, "source": {"documentId": "workshop-field-notes", "page": 2}}
+        assert (
+            await founder.patch(path, headers=headers, json=patch(card))
+        ).status_code == 200
+        assert (
+            await founder.patch(
+                path, headers=headers, json=patch(legacy, "prototype-quote")
+            )
+        ).status_code == 200
+        saved = (await founder.get(path)).json()["records"]
+        assert {
+            item["element"]["id"]: item["element"]["customData"]["sam"]
+            for item in saved
+        } == {
+            "quote": card,
+            "prototype-quote": legacy,
+        }
+
+
+@pytest.mark.anyio
 async def test_pdf_validation_and_image_only_documents(
     settings: Settings, monkeypatch: pytest.MonkeyPatch
 ) -> None:

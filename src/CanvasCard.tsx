@@ -34,7 +34,8 @@ export function CanvasCard({ card, readOnly, members = [], onChange, onOpenSourc
         <div className="card-label">Source quote</div>
         <blockquote>{card.text}</blockquote>
         {onOpenSource && <button className="source-link" type="button" onClick={() => onOpenSource(card.source)}>
-          {reference.title} · p. {card.source.page} <span aria-hidden="true">↗</span>
+          <span className="source-title">{card.source.title ?? reference.title}</span>
+          <span className="source-page">· p. {card.source.page} <span aria-hidden="true">↗</span></span>
         </button>}
       </article>
     );

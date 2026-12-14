@@ -15,7 +15,7 @@ export type Tab = (typeof tabs)[number];
 type Task = { id: string; label: string; checked: boolean };
 export type Checklist = { kind: 'checklist'; rows: Task[] };
 export type RichText = { kind: 'text'; heading: string; emphasis: string; bullet: string };
-export type Quote = { kind: 'quote'; text: string; source: { documentId: 'workshop-field-notes'; page: number } };
+export type Quote = { kind: 'quote'; text: string; source: { documentId: string; page: number; title?: string } };
 export type Card = Checklist | RichText | Quote | CanvasList;
 export type CardUpdate = Card | ((current: Card) => Card);
 
@@ -26,6 +26,8 @@ export const reference = {
 } as const;
 
 export const cardLink = 'https://sam.invalid/canvas-card';
+export const quoteDragType = 'application/x-sam-pdf-quote';
+export const maxQuoteLength = 8000;
 
 export function checklist(...labels: string[]): Checklist {
   return {
@@ -34,8 +36,20 @@ export function checklist(...labels: string[]): Checklist {
   };
 }
 
-export function quote(text: string, page: number): Quote {
-  return { kind: 'quote', text, source: { documentId: reference.id, page } };
+export function quote(text: string, page: number, file: { id: string; title: string } = reference): Quote {
+  return { kind: 'quote', text, source: { documentId: file.id, title: file.title, page } };
+}
+
+export function isQuote(value: unknown): value is Quote {
+  const card = value as Quote | null | undefined;
+  const source = card?.source;
+  return card?.kind === 'quote' && typeof card.text === 'string' && !!card.text.trim()
+    && Array.from(card.text).length <= maxQuoteLength
+    && typeof source?.documentId === 'string'
+    && (source.documentId === reference.id || (source.documentId.length === 32 && /^[0-9a-f]{32}$/.test(source.documentId)))
+    && (source.title === undefined ? source.documentId === reference.id
+      : typeof source.title === 'string' && !!source.title.trim() && Array.from(source.title).length <= 256)
+    && Number.isSafeInteger(source.page) && source.page > 0;
 }
 
 export function getCard(element: ExcalidrawElement): Card | null {
@@ -43,8 +57,7 @@ export function getCard(element: ExcalidrawElement): Card | null {
   const card = element.customData?.sam as Card | undefined;
   if (card?.kind === 'text' && typeof card.heading === 'string' && typeof card.emphasis === 'string'
     && typeof card.bullet === 'string') return card;
-  if (card?.kind === 'quote' && typeof card.text === 'string' && card.source?.documentId === reference.id
-    && Number.isInteger(card.source.page)) return card;
+  if (isQuote(card)) return card;
   if (isCanvasList(card)) return card;
   if (card?.kind === 'checklist' && Array.isArray(card.rows) && card.rows.every((row) =>
     row && typeof row.id === 'string' && typeof row.label === 'string' && typeof row.checked === 'boolean')) return card;
@@ -53,7 +66,7 @@ export function getCard(element: ExcalidrawElement): Card | null {
 
 function cardElement(card: Card, x: number, y: number, maxWidth = Infinity): ExcalidrawEmbeddableElement {
   const width = card.kind === 'list' ? Math.min(maxWidth, card.template === 'leads' ? 864 : 660)
-    : card.kind === 'text' ? 270 : 298;
+    : card.kind === 'text' ? 270 : Math.min(maxWidth, 298);
   const height = card.kind === 'list' ? 244 : card.kind === 'quote' ? 168 : 158;
   const [shape] = convertToExcalidrawElements([{
     type: 'rectangle', x: x - width / 2, y: y - height / 2, width, height,
@@ -83,11 +96,11 @@ export function sceneKey(tab: Tab, memberId: string): string {
   return `sam:prototype:scene:v2:${memberId}:${tab}`;
 }
 
-export function addCard(api: ExcalidrawImperativeAPI, card: Card): void {
+export function addCard(api: ExcalidrawImperativeAPI, card: Card, point?: { x: number; y: number }): void {
   const state = api.getAppState();
   const narrowList = card.kind === 'list' && state.width < 640;
   const toolSpace = narrowList ? 36 : 0;
-  const position = viewportCoordsToSceneCoords({
+  const position = point ?? viewportCoordsToSceneCoords({
     clientX: state.offsetLeft + (state.width - toolSpace) / 2,
     clientY: state.offsetTop + state.height / 2,
   }, state);

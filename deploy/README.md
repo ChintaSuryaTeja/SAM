@@ -36,6 +36,8 @@ docker compose up -d api caddy
 
 The API needs permission to write and delete file objects in the private files bucket. It tries to remove abandoned uploads immediately and periodically retries cleanup from PostgreSQL records after storage or process failures.
 
+Verify that the PDF pane searches and renders selectable text, and still renders an image-only scan. Drag selected text onto an active canvas, wait for the save, then reload and open the citation. Copy the quote to a different tab and to a project with a different reference PDF. In another founder's session, open the copied citation with the PDF pane collapsed and confirm it loads the original PDF and page through Caddy. Return to the destination project's PDF using **Back to project PDF**. Confirm the original file route requires sign-in.
+
 Upload, paste, and drop a canvas image through Caddy. Verify that each arrives as WebP through the authenticated file route, that a signed-out request returns `401`, and that a copied image still opens after its original canvas copy is deleted. Verify an editable checklist and lead list in two founder sessions. Keep stored image objects available for canvas copies, browser drafts, and backups that reference them.
 
 The founder pilot uses one API worker. Caddy upgrades the authenticated live canvas endpoints to WebSockets. Cursor positions and in-progress previews are held by that worker. PostgreSQL stores committed scenes and attribution. Verify three named cursors and live changes on the same tab through the staging hostname. Disconnect and reconnect one founder and confirm the shared scene catches up. Verify simultaneous edits to different elements save independently and a competing edit to the same element leaves a recoverable browser draft.
@@ -70,6 +72,7 @@ docker compose run --rm --no-deps -e SAM_ORIGIN=http://127.0.0.1:8101 \
 Use the host browser or an SSH localhost port forward to open `http://127.0.0.1:8101`. Verify a founder can sign in with the restored profile, open a project and its PDF, and see its four tabs and last editor. Check that the sample PDF and image can also be opened. Record the backup key, checksum, result, and time taken. Stop the temporary app when finished. Keep file objects available for the lifetime of the backups that reference them. This dump contains the file references, and R2 holds the actual file bytes.
 
 Confirm the restored project also shows its saved canvas elements and their creator and editor attribution. Check that typed list rows are editable and canvas images load from the stored file references.
+Open a restored quote copied across projects and confirm its citation still reaches the original PDF page.
 
 ## Release and rollback
 

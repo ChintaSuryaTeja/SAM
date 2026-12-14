@@ -1,12 +1,12 @@
 import { viewportCoordsToSceneCoords } from '@excalidraw/excalidraw';
 import type { ExcalidrawImperativeAPI } from '@excalidraw/excalidraw/types';
-import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type MutableRefObject } from 'react';
 import { Canvas } from './Canvas';
 import { projectDraftPrefix } from './canvasDrafts';
 import { listTemplates, newList } from './canvasLists';
 import { CanvasSync, type CanvasStatus, type Scene } from './canvasSync';
 import { useProjectImages } from './projectImages';
-import { addCard, addSticky, emptyScene } from './scene';
+import { addCard, addSticky, emptyScene, isQuote, quoteDragType, type Quote } from './scene';
 import type { Member } from './WorkspaceSession';
 import { workspaceTabId, type WorkspaceTab } from './WorkspaceTabs';
 
@@ -17,7 +17,15 @@ const colors = [
   { label: 'Blue', value: '#bcdcf8' },
 ];
 
-type Props = { projectId: string; tab: WorkspaceTab; member: Member; members: Member[]; csrfToken: string };
+type Props = {
+  projectId: string;
+  tab: WorkspaceTab;
+  member: Member;
+  members: Member[];
+  csrfToken: string;
+  quoteInserter: MutableRefObject<((card: Quote) => void) | null>;
+  onOpenSource: (source: Quote['source']) => void;
+};
 
 export function ProjectCanvas(props: Props) {
   const { projectId, tab } = props;
@@ -62,7 +70,8 @@ export function ProjectCanvas(props: Props) {
   return <LiveProjectCanvas {...props} scene={result} path={path} />;
 }
 
-function LiveProjectCanvas({ projectId, tab, member, members, csrfToken, scene, path }: Props & { scene: Scene; path: string }) {
+function LiveProjectCanvas({ projectId, tab, member, members, csrfToken, scene, path, quoteInserter, onOpenSource }:
+  Props & { scene: Scene; path: string }) {
   const [status, setStatus] = useState<CanvasStatus>();
   const [api, setApi] = useState<ExcalidrawImperativeAPI>();
   const [color, setColor] = useState(colors[0].value);
@@ -91,6 +100,11 @@ function LiveProjectCanvas({ projectId, tab, member, members, csrfToken, scene, 
 
   const selected = status?.selected;
   const readOnly = !!(status?.showingShared || status?.removed);
+  useLayoutEffect(() => {
+    if (!api || readOnly) return;
+    quoteInserter.current = (card) => addCard(api, card);
+    return () => { quoteInserter.current = null; };
+  }, [api, quoteInserter, readOnly]);
   const images = useProjectImages(api, csrfToken, readOnly);
   const insertImages = useRef(images.insert);
   insertImages.current = images.insert;
@@ -188,11 +202,32 @@ function LiveProjectCanvas({ projectId, tab, member, members, csrfToken, scene, 
       data-list-selected={status?.listSelected || undefined}
       onPointerLeave={() => sync.pointer(null)} onPointerCancel={() => sync.gesture(false)}
       onDragOverCapture={(event) => {
+        if (event.dataTransfer.types.includes(quoteDragType)) {
+          event.preventDefault();
+          event.stopPropagation();
+          event.dataTransfer.dropEffect = readOnly || !api ? 'none' : 'copy';
+          return;
+        }
         if (!event.dataTransfer.types.includes('Files')) return;
         event.preventDefault();
         event.dataTransfer.dropEffect = readOnly || images.uploading ? 'none' : 'copy';
       }}
       onDropCapture={(event) => {
+        if (event.dataTransfer.types.includes(quoteDragType)) {
+          event.preventDefault();
+          event.stopPropagation();
+          if (!api || readOnly) return;
+          let card: unknown;
+          try {
+            card = JSON.parse(event.dataTransfer.getData(quoteDragType));
+          } catch {
+            return;
+          }
+          if (!isQuote(card)) return;
+          const point = viewportCoordsToSceneCoords({ clientX: event.clientX, clientY: event.clientY }, api.getAppState());
+          addCard(api, card, point);
+          return;
+        }
         if (!event.dataTransfer.files.length) return;
         event.preventDefault();
         event.stopPropagation();
@@ -201,6 +236,7 @@ function LiveProjectCanvas({ projectId, tab, member, members, csrfToken, scene, 
         void images.insert([...event.dataTransfer.files], point);
       }}>
       <Canvas name={tab.name} emptyScene={() => ({ ...emptyScene(), elements: sync.initialElements() })}
+        onOpenSource={onOpenSource}
         onReady={(instance) => { sync.attach(instance); setApi(instance); }}
         onSceneChange={(elements, state) => { sync.changed(elements, state); images.hydrate(elements); }}
         onPaste={images.paste} members={members} onPointerUpdate={({ pointer }) => sync.pointer(pointer)}

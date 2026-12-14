@@ -258,6 +258,9 @@
 .project-split .pane-header { padding: 13px 16px 14px; }
 .pane-heading-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .pdf-heading-actions { display: flex; align-items: center; gap: 6px; }
+.pdf-return { margin-top: 10px; }
+.pdf-quote-status { margin: 0; padding: 6px 12px; color: var(--muted); font-size: 12px; }
+.quote-selection[draggable="true"] { cursor: grab; }
 .pdf-open-link { font-size: 17px; text-decoration: none; }
 .project-split .pane-header h2 { overflow-wrap: anywhere; }
 .project-split .pdf-stage { padding-inline: 15px; }

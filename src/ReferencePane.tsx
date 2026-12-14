@@ -1,23 +1,26 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type DragEvent, type FormEvent } from 'react';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import { Document, Page, pdfjs } from 'react-pdf';
 import type { PageProps } from 'react-pdf';
 import 'react-pdf/dist/Page/TextLayer.css';
 import { escapePdfText, findPdfMatches, indexPdf } from './pdfSearch';
 import type { PdfMatch } from './pdfSearch';
-import { quote, reference, type Quote } from './scene';
+import { maxQuoteLength, quote, quoteDragType, reference, type Quote } from './scene';
 
 pdfjs.GlobalWorkerOptions.workerSrc = new URL('pdfjs-dist/build/pdf.worker.min.mjs', import.meta.url).toString();
+
+export type ReferenceFile = { id: string; title: string; url: string };
 
 type Props = {
   page: number;
   onPageChange: (page: number) => void;
-  onQuote?: (card: Quote) => void;
-  file?: { title: string; url: string };
+  onQuote?: (card: Quote) => boolean | void;
+  onReturnToProject?: () => void;
+  file?: ReferenceFile;
   hidden?: boolean;
 };
 
-export function ReferencePane({ page, onPageChange, onQuote, file, hidden }: Props) {
+export function ReferencePane({ page, onPageChange, onQuote, onReturnToProject, file, hidden }: Props) {
   const stage = useRef<HTMLDivElement>(null);
   const documentArea = useRef<HTMLDivElement>(null);
   const textIndex = useRef<ReturnType<typeof indexPdf>>();
@@ -26,6 +29,7 @@ export function ReferencePane({ page, onPageChange, onQuote, file, hidden }: Pro
   const [pageEntry, setPageEntry] = useState(String(page));
   const [zoom, setZoom] = useState(100);
   const [selection, setSelection] = useState('');
+  const [quoteFeedback, setQuoteFeedback] = useState('');
   const [findOpen, setFindOpen] = useState(false);
   const [submitted, setSubmitted] = useState<{ query: string }>();
   const [results, setResults] = useState<{ matches: PdfMatch[]; searchable: boolean }>();
@@ -35,6 +39,16 @@ export function ReferencePane({ page, onPageChange, onQuote, file, hidden }: Pro
   const match = results?.matches[activeMatch];
   const quoting = Boolean(onQuote);
   const source = file ?? reference;
+  const pageUnavailable = pageCount > 0 && page > pageCount;
+  const selectionTooLong = Array.from(selection).length > maxQuoteLength;
+
+  const selectedPdfText = useCallback(() => {
+    const selected = window.getSelection();
+    const textLayer = documentArea.current?.querySelector(`[data-page-number="${page}"] .textLayer`);
+    if (!selected?.anchorNode || !selected.focusNode || !textLayer?.contains(selected.anchorNode)
+      || !textLayer.contains(selected.focusNode)) return '';
+    return selected.toString().trim().replace(/\s+/g, ' ');
+  }, [page]);
 
   useEffect(() => {
     if (!stage.current) return;
@@ -47,17 +61,17 @@ export function ReferencePane({ page, onPageChange, onQuote, file, hidden }: Pro
   }, [file]);
 
   useEffect(() => {
-    if (!quoting) return;
+    setSelection('');
+    setQuoteFeedback('');
+    if (!quoting || hidden) return;
     function readSelection() {
-      const selected = window.getSelection();
-      const inDocument = selected?.anchorNode && selected.focusNode
-        && documentArea.current?.contains(selected.anchorNode)
-        && documentArea.current.contains(selected.focusNode);
-      setSelection(inDocument ? selected.toString().trim().replace(/\s+/g, ' ') : '');
+      const text = selectedPdfText();
+      setSelection(text);
+      if (text) setQuoteFeedback('');
     }
     document.addEventListener('selectionchange', readSelection);
     return () => document.removeEventListener('selectionchange', readSelection);
-  }, [quoting]);
+  }, [hidden, quoting, selectedPdfText]);
 
   useEffect(() => {
     setPageEntry(String(page));
@@ -109,10 +123,29 @@ export function ReferencePane({ page, onPageChange, onQuote, file, hidden }: Pro
   }
 
   function quoteSelection() {
-    if (!selection || !onQuote) return;
-    onQuote(quote(selection, page));
-    window.getSelection()?.removeAllRanges();
+    if (!selection || selectionTooLong || !onQuote) return;
+    if (onQuote(quote(selection, page, source)) === false) {
+      setQuoteFeedback('Open an editable canvas to add this quote.');
+      return;
+    }
+    clearQuoteSelection();
+  }
+
+  function clearQuoteSelection() {
+    if (selectedPdfText()) window.getSelection()?.removeAllRanges();
     setSelection('');
+    setQuoteFeedback('');
+  }
+
+  function startQuoteDrag(event: DragEvent, text: string) {
+    if (!text || Array.from(text).length > maxQuoteLength) {
+      event.preventDefault();
+      if (text) setQuoteFeedback('Select a shorter excerpt to create a quote.');
+      return;
+    }
+    event.dataTransfer.clearData();
+    event.dataTransfer.setData(quoteDragType, JSON.stringify(quote(text, page, source)));
+    event.dataTransfer.effectAllowed = 'copy';
   }
 
   function search(event: FormEvent<HTMLFormElement>) {
@@ -146,7 +179,10 @@ export function ReferencePane({ page, onPageChange, onQuote, file, hidden }: Pro
     : submitted ? 'Searching…' : '';
 
   return (
-    <aside id={file ? 'project-reference' : undefined} className="reference-pane" aria-label="Reference PDF" hidden={hidden}>
+    <aside id={file ? 'project-reference' : undefined} className="reference-pane" aria-label="Reference PDF" hidden={hidden}
+      onDragEnd={file && quoting ? (event) => {
+        if (event.dataTransfer.dropEffect === 'copy') clearQuoteSelection();
+      } : undefined}>
       <header className="pane-header">
         <div className="pane-heading-row">
           <div className="eyebrow">Reference PDF</div>
@@ -158,6 +194,8 @@ export function ReferencePane({ page, onPageChange, onQuote, file, hidden }: Pro
           </div>}
         </div>
         <h2>{source.title}</h2>
+        {onReturnToProject && <button type="button" className="secondary-button pdf-return"
+          onClick={onReturnToProject}>Back to project PDF</button>}
         {findOpen && <form className="pdf-find" id="pdf-find" onSubmit={search}>
           <div className="pdf-find-row">
             <input type="search" name="query" aria-label="Search PDF text" placeholder="Find text" maxLength={200} autoFocus />
@@ -173,19 +211,24 @@ export function ReferencePane({ page, onPageChange, onQuote, file, hidden }: Pro
         </form>}
       </header>
       <div className="pdf-stage" ref={stage}>
-        <div className="pdf-document" ref={documentArea}>
+        <div className="pdf-document" ref={documentArea}
+          onDragStart={file && quoting ? (event) => startQuoteDrag(event, selectedPdfText()) : undefined}>
           <Document file={source.url} onLoadSuccess={setPdf}
             loading={<p className="pdf-message">Opening PDF…</p>}
             error={<p className="pdf-message" role="alert">Could not open the PDF.</p>}>
-            <Page pageNumber={page} width={pageWidth} scale={zoom / 100} renderAnnotationLayer={false}
-              customTextRenderer={match?.page === page ? renderMatch : undefined} onRenderTextLayerSuccess={scrollToMatch} />
+            {pageUnavailable ? <p className="pdf-message" role="alert">This PDF page is unavailable.</p>
+              : <Page key={page} pageNumber={page} width={pageWidth} scale={zoom / 100} renderAnnotationLayer={false}
+                customTextRenderer={match?.page === page ? renderMatch : undefined} onRenderTextLayerSuccess={scrollToMatch} />}
           </Document>
         </div>
       </div>
+      {(selectionTooLong || quoteFeedback) && <p className="pdf-quote-status" role="status">
+        {quoteFeedback || 'Select a shorter excerpt to create a quote.'}
+      </p>}
       <footer className="reference-footer">
         <div className="page-controls" aria-label="PDF navigation">
           <button type="button" className="icon-button" aria-label="Previous page"
-            disabled={page <= 1} onClick={() => changePage(page - 1)}>‹</button>
+            disabled={page <= 1 || pageUnavailable} onClick={() => changePage(page - 1)}>‹</button>
           {file ? <form className="pdf-page-entry" onSubmit={(event) => {
             event.preventDefault();
             const next = Number(pageEntry);
@@ -198,8 +241,11 @@ export function ReferencePane({ page, onPageChange, onQuote, file, hidden }: Pro
           <button type="button" className="icon-button" aria-label="Next page"
             disabled={!pageCount || page >= pageCount} onClick={() => changePage(page + 1)}>›</button>
         </div>
-        {onQuote && <button type="button" className="secondary-button" disabled={!selection}
-          onPointerDown={(event) => event.preventDefault()} onClick={quoteSelection}>
+        {onQuote && <button type="button" className="secondary-button quote-selection" disabled={!selection || selectionTooLong}
+          draggable={!!file && !!selection && !selectionTooLong}
+          title={file ? 'Drag to the canvas or activate to insert' : undefined}
+          onDragStart={file ? (event) => startQuoteDrag(event, selection) : undefined}
+          onMouseDown={(event) => { if (!file) event.preventDefault(); }} onClick={quoteSelection}>
           Quote selection
         </button>}
         {file && <div className="pdf-zoom" aria-label="PDF zoom">

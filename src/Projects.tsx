@@ -14,6 +14,7 @@ type Project = {
 };
 
 export type ProjectDetail = Project & {
+  pdf_file_id: string;
   pdf_url: string;
   archived_at: string | null;
   tabs_revision: number;

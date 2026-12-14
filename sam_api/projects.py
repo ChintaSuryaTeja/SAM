@@ -48,6 +48,7 @@ class TabSummary(BaseModel):
 
 
 class ProjectDetail(ProjectSummary):
+    pdf_file_id: str
     pdf_url: str
     archived_at: datetime | None
     tabs_revision: int
@@ -115,6 +116,7 @@ def project_detail(db: Session, project_id: UUID) -> ProjectDetail:
     project, editor, _ = rows[0]
     return ProjectDetail(
         **summary(project, editor).model_dump(),
+        pdf_file_id=project.pdf_file_id,
         pdf_url=f"/api/files/{project.pdf_file_id}",
         archived_at=project.archived_at,
         tabs_revision=project.tabs_revision,

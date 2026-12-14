@@ -71,7 +71,7 @@ test('creates, opens, searches, shares, and archives a private project', async (
   await expect(page.getByText('Archived project')).toBeVisible();
 });
 
-async function openProject(page: Page, origin: string, name: string, testClient?: string) {
+async function openProject(page: Page, origin: string, name: string, testClient?: string, pdfBytes?: Buffer) {
   const signedIn = await page.request.post('/api/auth/login', {
     headers: { Origin: origin, ...(testClient && { 'X-Forwarded-For': testClient }) },
     data: { email: 'one@example.test', password: 'disposable-test-password' },
@@ -82,7 +82,7 @@ async function openProject(page: Page, origin: string, name: string, testClient?
     headers: { Origin: origin, 'X-SAM-CSRF': csrf_token },
     multipart: {
       name, problem_statement: 'How can we keep the source close?', request_id: randomUUID(),
-      pdf: { name: 'field-notes.pdf', mimeType: 'application/pdf', buffer: await readFile('sam_api/samples/field-notes.pdf') },
+      pdf: { name: 'field-notes.pdf', mimeType: 'application/pdf', buffer: pdfBytes ?? await readFile('sam_api/samples/field-notes.pdf') },
     },
   });
   expect(response.status()).toBe(201);
@@ -105,6 +105,114 @@ async function savedImages(page: Page, path: string) {
   };
   return records.flatMap(({ element }) => element.type === 'image' && !element.isDeleted ? [element.fileId] : []);
 }
+
+test('drags selected PDF text onto the canvas and opens the original page from copied quotes', async ({ page, browser, baseURL }) => {
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await openProject(page, baseURL!, 'Quote source', '192.0.2.62');
+  const sourcePath = await currentCanvas(page);
+  const pdf = page.getByRole('complementary', { name: 'Reference PDF' });
+  const board = page.getByRole('tabpanel');
+  const quoteButton = pdf.getByRole('button', { name: 'Quote selection' });
+  const quote = board.getByRole('article', { name: 'PDF quote' });
+  const sourceLink = quote.getByRole('button', { name: /Workshop field notes.*p\. 2/ });
+  const originalPdf = await pdf.getByRole('link', { name: 'Open PDF' }).getAttribute('href');
+  if (!originalPdf) throw new Error('The source PDF is unavailable');
+  await expect(quoteButton).toBeDisabled();
+  await pdf.getByRole('button', { name: 'Next page' }).click();
+  const excerpt = 'Small teams work faster when they can see the source behind a decision.';
+  const text = pdf.getByText(excerpt, { exact: true });
+  async function selectExcerpt() {
+    await text.scrollIntoViewIfNeeded();
+    return text.evaluate((element) => {
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      const selection = window.getSelection()!;
+      selection.removeAllRanges();
+      selection.addRange(range);
+      const rect = range.getBoundingClientRect();
+      return { x: rect.left + rect.width / 3, y: rect.top + rect.height / 2 };
+    });
+  }
+  await board.getByRole('button', { name: 'Zoom in' }).click();
+  const start = await selectExcerpt();
+  await expect(quoteButton).toBeEnabled();
+  const bounds = (await board.boundingBox())!;
+  const drop = { x: bounds.x + bounds.width * 0.62, y: bounds.y + bounds.height * 0.54 };
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await page.mouse.move(drop.x, drop.y, { steps: 18 });
+  await page.mouse.move(drop.x + 1, drop.y + 1);
+  await page.mouse.up();
+  await expect(quote).toContainText(excerpt);
+  const placed = (await quote.boundingBox())!;
+  expect(Math.abs(placed.x + placed.width / 2 - drop.x)).toBeLessThan(10);
+  expect(Math.abs(placed.y + placed.height / 2 - drop.y)).toBeLessThan(10);
+  await expect.poll(async () => (await (await page.request.get(sourcePath)).json()).records.length).toBe(1);
+
+  await page.reload();
+  await page.getByRole('button', { name: 'Fit view' }).click();
+  await page.getByRole('button', { name: 'Hide PDF' }).click();
+  await sourceLink.click();
+  await expect(pdf.getByRole('spinbutton', { name: 'Page number' })).toHaveValue('2');
+  await expect(text).toBeVisible();
+  await board.click({ position: { x: 220, y: 80 } });
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.press('ControlOrMeta+c');
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toContain(originalPdf.split('/').at(-1));
+
+  await page.getByRole('tab', { name: 'Ideas' }).click();
+  await board.click({ position: { x: 380, y: 230 } });
+  await page.keyboard.press('ControlOrMeta+v');
+  await expect(sourceLink).toBeVisible();
+  await selectExcerpt();
+  await quoteButton.focus();
+  await page.keyboard.press('Enter');
+  await expect(quote).toHaveCount(2);
+
+  // Change the second PDF's title without changing PDF object offsets.
+  const sample = await readFile('sam_api/samples/field-notes.pdf');
+  const destinationPdf = Buffer.from(sample.toString('latin1').replaceAll('Workshop field notes', 'Destination document'), 'latin1');
+  await openProject(page, baseURL!, 'Quote destination', '192.0.2.63', destinationPdf);
+  const destination = await currentCanvas(page);
+  const destinationUrl = page.url();
+  await board.click({ position: { x: 380, y: 230 } });
+  await page.keyboard.press('ControlOrMeta+v');
+  await expect.poll(async () => (await (await page.request.get(destination)).json()).records.length).toBe(1);
+
+  const teammate = await browser.newPage();
+  try {
+    expect((await teammate.request.get(new URL(originalPdf, destinationUrl).href)).status()).toBe(401);
+    await teammate.goto(destinationUrl);
+    await teammate.getByLabel('Email').fill('two@example.test');
+    await teammate.getByLabel('Password').fill('disposable-test-password');
+    await teammate.getByRole('button', { name: 'Sign in', exact: true }).click();
+    await teammate.getByRole('link', { name: 'Quote destination' }).click();
+    const otherPdf = teammate.getByRole('complementary', { name: 'Reference PDF' });
+    await expect(otherPdf.getByRole('heading', { name: 'Destination document' })).toBeVisible();
+    await otherPdf.getByRole('button', { name: 'Next page' }).click();
+    await otherPdf.getByRole('button', { name: 'Next page' }).click();
+    const copiedQuote = teammate.getByRole('article', { name: 'PDF quote' });
+    await teammate.getByRole('button', { name: 'Fit view' }).click();
+    const copiedLink = copiedQuote.getByRole('button', { name: /Workshop field notes.*p\. 2/ });
+    await teammate.getByRole('button', { name: 'Hide PDF' }).click();
+    await copiedLink.click();
+    await expect(otherPdf.getByRole('link', { name: 'Open PDF' })).toHaveAttribute('href', originalPdf);
+    await expect(otherPdf.getByRole('spinbutton', { name: 'Page number' })).toHaveValue('2');
+    await expect(otherPdf.getByText(excerpt, { exact: true })).toBeVisible();
+    await expect(teammate).toHaveURL(destinationUrl);
+    await otherPdf.getByRole('button', { name: 'Back to project PDF' }).click();
+    await expect(otherPdf.getByRole('heading', { name: 'Destination document' })).toBeVisible();
+    await expect(otherPdf.getByRole('spinbutton', { name: 'Page number' })).toHaveValue('3');
+
+    await teammate.route(`**${originalPdf}`, (route) => route.fulfill({ status: 404 }));
+    await copiedLink.click();
+    await expect(otherPdf.getByRole('alert')).toHaveText('Could not open the PDF.');
+    await expect(copiedQuote).toContainText(excerpt);
+    await expect(otherPdf.getByRole('button', { name: 'Back to project PDF' })).toBeEnabled();
+  } finally {
+    await teammate.close();
+  }
+});
 
 test('adds visible, separately positioned sticky notes beside a canvas checklist', async ({ page, baseURL }) => {
   await page.setViewportSize({ width: 390, height: 844 });

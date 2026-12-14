@@ -1,5 +1,6 @@
 import asyncio
 import json
+import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Annotated, cast
@@ -21,6 +22,7 @@ from sqlalchemy.orm import Session, sessionmaker, undefer
 from sam_api.auth import CurrentIdentity, Database, find_identity
 from sam_api.canvas_lists import CanvasList
 from sam_api.database import Member, Project, ProjectTab, StoredFile
+from sam_api.files import SAMPLE_PDF
 from sam_api.images import IMAGE_ID, IMAGE_MEDIA_TYPE, IMAGE_PREFIX
 from sam_api.settings import Settings
 
@@ -60,6 +62,35 @@ def points_are_valid(value: JsonValue) -> bool:
         and all(coordinate(axis) for axis in point)
         for point in value
     )
+
+
+def validate_quote(card: dict[str, JsonValue]) -> None:
+    text = card.get("text")
+    source = card.get("source")
+    if (
+        not isinstance(text, str)
+        or not text.strip()
+        or len(text) > 8000
+        or not isinstance(source, dict)
+    ):
+        raise ValueError("Invalid canvas quote")
+    document_id = source.get("documentId")
+    title = source.get("title")
+    page = source.get("page")
+    legacy = document_id == SAMPLE_PDF and "title" not in source
+    if (
+        not isinstance(document_id, str)
+        or (
+            document_id != SAMPLE_PDF and not re.fullmatch(r"[0-9a-f]{32}", document_id)
+        )
+        or (
+            not legacy
+            and (not isinstance(title, str) or not title.strip() or len(title) > 256)
+        )
+        or type(page) is not int
+        or not 1 <= page <= 2**53 - 1
+    ):
+        raise ValueError("Invalid canvas quote source")
 
 
 def validate_element(element: Element) -> str:
@@ -103,8 +134,11 @@ def validate_element(element: Element) -> str:
     if kind == "embeddable":
         custom = element.get("customData")
         card = custom.get("sam") if isinstance(custom, dict) else None
-        if isinstance(card, dict) and card.get("kind") == "list":
-            CanvasList.model_validate(card)
+        if isinstance(card, dict):
+            if card.get("kind") == "list":
+                CanvasList.model_validate(card)
+            elif card.get("kind") == "quote":
+                validate_quote(card)
     return element_id
 
 
