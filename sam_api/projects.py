@@ -1,12 +1,12 @@
 import json
 import logging
 from collections.abc import AsyncGenerator, Sequence
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from hashlib import sha256
 from typing import Annotated, BinaryIO, Literal, cast
 from uuid import UUID, uuid4
 
-from anyio import sleep, to_thread
+from anyio import to_thread
 from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
@@ -15,17 +15,16 @@ from pypdf.errors import PyPdfError
 from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm import Session
 from starlette.datastructures import UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 
 from sam_api.auth import CurrentIdentity, Database
 from sam_api.database import Member, PendingUpload, Project, ProjectTab, StoredFile
-from sam_api.files import UploadStorage
+from sam_api.files import UPLOAD_GRACE, UploadStorage, clean_uploads
 
 DEFAULT_TABS = ("Research notes", "Ideas", "Features", "Architecture")
 MAX_PDF_BYTES = 50 * 1024 * 1024
-UPLOAD_GRACE = timedelta(minutes=10)
 logger = logging.getLogger(__name__)
 
 
@@ -255,46 +254,6 @@ def oversize() -> HTTPException:
     return HTTPException(413, "Choose a PDF that is 50 MiB or smaller.")
 
 
-def clean_uploads(db: Session, storage: UploadStorage, key: str | None = None) -> None:
-    now = datetime.now(UTC)
-    eligible = (
-        PendingUpload.object_key == key if key else PendingUpload.cleanup_after <= now
-    )
-    with db.begin():
-        pending = db.scalars(
-            select(PendingUpload)
-            .where(eligible)
-            .order_by(PendingUpload.cleanup_after)
-            .limit(20)
-            .with_for_update(skip_locked=True)
-        ).all()
-        for upload in pending:
-            try:
-                storage.delete(upload.object_key)
-            except (BotoCoreError, ClientError, OSError):
-                logger.warning(
-                    "Could not clean up a pending project upload. Will retry."
-                )
-                upload.cleanup_after = now + UPLOAD_GRACE
-            else:
-                db.delete(upload)
-
-
-async def run_upload_cleanup(
-    sessions: sessionmaker[Session], storage: UploadStorage
-) -> None:
-    def sweep() -> None:
-        try:
-            with sessions() as db:
-                clean_uploads(db, storage)
-        except SQLAlchemyError:
-            logger.warning("Could not check pending project uploads. Will retry.")
-
-    while True:
-        await to_thread.run_sync(sweep)
-        await sleep(60)
-
-
 class SubmissionExists(Exception):
     pass
 
@@ -387,7 +346,7 @@ def create_project(
                 for position, tab in enumerate(DEFAULT_TABS)
             )
             db.flush()
-            storage.save_pdf(key, file)
+            storage.save(key, file, "application/pdf")
             db.delete(pending)
             detail = project_detail(db, project_id)
     except (

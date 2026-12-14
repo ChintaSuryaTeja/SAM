@@ -12,6 +12,9 @@
 	request_body @projectUpload {
 		max_size 52494336
 	}
+	request_body /api/canvas-images {
+		max_size 20971520
+	}
 	@canvasSave {
 		method PATCH
 		path /api/projects/*/tabs/*/canvas

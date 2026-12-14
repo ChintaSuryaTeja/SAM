@@ -91,6 +91,245 @@ async function openProject(page: Page, origin: string, name: string, testClient?
   await expect(page.getByRole('heading', { name })).toBeVisible();
 }
 
+async function currentCanvas(page: Page, tabName = 'Research notes') {
+  const path = '/api' + new URL(page.url()).pathname;
+  const { tabs } = await (await page.request.get(path)).json() as { tabs: { id: string; name: string }[] };
+  const tab = tabs.find(({ name }) => name === tabName);
+  if (!tab) throw new Error(`No tab named ${tabName}`);
+  return `${path}/tabs/${tab.id}/canvas`;
+}
+
+async function savedImages(page: Page, path: string) {
+  const { records } = await (await page.request.get(path)).json() as {
+    records: { element: { type: string; fileId: string; isDeleted: boolean } }[];
+  };
+  return records.flatMap(({ element }) => element.type === 'image' && !element.isDeleted ? [element.fileId] : []);
+}
+
+test('adds visible, separately positioned sticky notes beside a canvas checklist', async ({ page, baseURL }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openProject(page, baseURL!, 'Sticky note placement', '192.0.2.57');
+  await page.getByRole('button', { name: 'Hide PDF' }).click();
+  await page.getByLabel('Add list').selectOption('checklist');
+  const checklist = page.getByRole('article', { name: 'Checklist' });
+  await checklist.getByLabel('Task, row 1').fill('Bring the workshop notes');
+  const path = await currentCanvas(page);
+  type Element = {
+    type: string; x: number; y: number; width: number; height: number; isDeleted: boolean;
+    originalText?: string; backgroundColor?: string;
+  };
+  async function scene() {
+    const { records } = await (await page.request.get(path)).json() as { records: { element: Element }[] };
+    return records.map(({ element }) => element).filter((element) => !element.isDeleted);
+  }
+  const sticky = page.getByRole('button', { name: '+ Sticky note', exact: true });
+  await sticky.click();
+  await page.getByLabel('Sticky note color').selectOption({ label: 'Blue' });
+  await sticky.click();
+  await expect.poll(async () => (await scene()).filter(({ type }) => type === 'rectangle')).toHaveLength(2);
+  const elements = await scene();
+  const list = elements.find(({ type }) => type === 'embeddable');
+  const first = elements.find(({ type, backgroundColor }) => type === 'rectangle' && backgroundColor === '#ffe58b');
+  const second = elements.find(({ type, backgroundColor }) => type === 'rectangle' && backgroundColor === '#bcdcf8');
+  if (!list || !first || !second) throw new Error('The checklist and both notes should be saved');
+  const overlaps = (a: Element, b: Element) =>
+    a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y;
+  expect(overlaps(first, list)).toBe(false);
+  expect(overlaps(second, list)).toBe(false);
+  expect(overlaps(first, second)).toBe(false);
+
+  await page.getByRole('tabpanel').locator('.excalidraw').press('Enter');
+  const note = page.locator('textarea[data-type="wysiwyg"]');
+  await expect(note).toBeInViewport();
+  await note.fill('Remember the workshop notes');
+  await note.press('Escape');
+  await expect.poll(async () => (await scene()).map(({ originalText }) => originalText))
+    .toContain('Remember the workshop notes');
+
+  await page.reload();
+  await expect(checklist.getByLabel('Task, row 1')).toHaveValue('Bring the workshop notes');
+  expect((await scene()).map(({ originalText }) => originalText)).toContain('Remember the workshop notes');
+});
+
+test('uploads, pastes, drops and copies private images into another project', async ({ page, browser, baseURL }) => {
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await openProject(page, baseURL!, 'Image source', '192.0.2.51');
+  const sourceUrl = page.url();
+  const sourceCanvas = await currentCanvas(page);
+  const board = page.getByRole('tabpanel');
+  const teammate = await browser.newPage();
+  try {
+    expect((await teammate.request.post('/api/auth/login', {
+      headers: { Origin: baseURL!, 'X-Forwarded-For': '192.0.2.52' },
+      data: { email: 'two@example.test', password: 'disposable-test-password' },
+    })).status()).toBe(204);
+    await teammate.goto(sourceUrl);
+    await expect(teammate.getByRole('button', { name: '+ Image', exact: true })).toBeEnabled();
+
+    const rejected = page.waitForResponse((response) => response.url().endsWith('/api/canvas-images'));
+    await page.getByLabel('Canvas image files').setInputFiles({
+      name: 'corrupt.png', mimeType: 'image/png', buffer: Buffer.from('invalid image bytes'),
+    });
+    expect((await rejected).status()).toBe(422);
+    await expect(page.getByRole('alert')).toContainText('Choose a valid JPEG, PNG, or WebP image.');
+
+    const preview = teammate.waitForResponse((response) => response.url().includes('/api/files/image-'));
+    const chooser = page.waitForEvent('filechooser');
+    await page.getByRole('button', { name: '+ Image', exact: true }).click();
+    await (await chooser).setFiles('sam_api/samples/verification.png');
+    await expect.poll(() => savedImages(page, sourceCanvas)).toHaveLength(1);
+    const [fileId] = await savedImages(page, sourceCanvas);
+    expect((await preview).headers()['content-type']).toBe('image/webp');
+
+    await page.evaluate(async () => {
+      const png = await (await fetch('/api/files/verification-image')).blob();
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]);
+    });
+    await board.click({ position: { x: 350, y: 110 } });
+    await page.keyboard.press('ControlOrMeta+v');
+    await expect.poll(() => savedImages(page, sourceCanvas)).toHaveLength(2);
+
+    const dataTransfer = await page.evaluateHandle(async () => {
+      const png = await (await fetch('/api/files/verification-image')).blob();
+      const transfer = new DataTransfer();
+      transfer.items.add(new File([png], 'dropped.png', { type: 'image/png' }));
+      return transfer;
+    });
+    const bounds = await board.boundingBox();
+    if (!bounds) throw new Error('Canvas is unavailable');
+    await board.dispatchEvent('drop', { dataTransfer, clientX: bounds.x + 175, clientY: bounds.y + 250 });
+    await expect.poll(() => savedImages(page, sourceCanvas)).toEqual([fileId, fileId, fileId]);
+
+    await board.click({ position: { x: 350, y: 110 } });
+    await page.keyboard.press('ControlOrMeta+a');
+    await page.keyboard.press('ControlOrMeta+c');
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toContain(fileId);
+    await page.keyboard.press('Delete');
+    await expect.poll(() => savedImages(page, sourceCanvas)).toHaveLength(0);
+
+    await openProject(page, baseURL!, 'Image destination', '192.0.2.53');
+    const destination = await currentCanvas(page);
+    await board.click({ position: { x: 380, y: 245 } });
+    await page.keyboard.press('ControlOrMeta+v');
+    await expect.poll(() => savedImages(page, destination)).toEqual([fileId, fileId, fileId]);
+    const loaded = teammate.waitForResponse((response) => response.url().endsWith(fileId));
+    await teammate.goto(page.url());
+    expect((await loaded).ok()).toBeTruthy();
+    await expect(teammate.locator('.excalidraw__canvas.static')).toBeVisible();
+    const guest = await browser.newPage();
+    try {
+      expect((await guest.request.get(`/api/files/${fileId}`)).status()).toBe(401);
+    } finally {
+      await guest.close();
+    }
+  } finally {
+    await teammate.close();
+  }
+});
+
+test('edits typed canvas lists, sorts and filters locally, and copies lists independently', async ({ page, browser, baseURL }) => {
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await openProject(page, baseURL!, 'List source', '192.0.2.54');
+  const source = page.url();
+  const teammate = await browser.newPage();
+  try {
+    await page.getByLabel('Add list').selectOption('checklist');
+    const checklist = page.getByRole('article', { name: 'Checklist' });
+    await checklist.getByLabel('Task, row 1').fill('Visit the workshop');
+    await checklist.getByLabel('Done, row 1').check();
+    await checklist.getByLabel('Assignee, row 1').selectOption({ label: 'Founder Two' });
+    await expect(checklist.locator('.list-avatar')).toHaveText('FT');
+    await checklist.getByLabel('Due date, row 1').fill('2026-12-20');
+    await checklist.getByLabel('Notes, row 1').fill('Bring the reference PDF');
+    await checklist.getByRole('button', { name: 'Add row' }).click();
+    await checklist.getByLabel('Task, row 2').fill('Ask about access');
+    await checklist.getByRole('button', { name: 'Move row 2 up' }).click();
+    await expect(checklist.getByLabel('Task, row 1')).toHaveValue('Ask about access');
+    await checklist.getByRole('button', { name: 'Task', exact: true }).click();
+    await checklist.getByRole('button', { name: 'Task', exact: true }).click();
+    await expect(checklist.locator('tbody tr').first().getByRole('textbox').first()).toHaveValue('Visit the workshop');
+    await checklist.getByLabel('Filter by completion').selectOption('Done');
+    await expect(checklist.locator('tbody tr')).toHaveCount(1);
+    await expect(checklist.getByLabel('Done, row 2')).toBeChecked();
+    await checklist.getByLabel('Filter by completion').selectOption('');
+    await checklist.getByRole('button', { name: 'Task', exact: true }).click();
+    await checklist.getByRole('button', { name: 'Delete row 1' }).click();
+    await expect(checklist.getByLabel('Task, row 1')).toHaveValue('Visit the workshop');
+    await expect(page.getByText('Saved', { exact: true })).toBeVisible();
+
+    await page.getByRole('tab', { name: 'Ideas' }).click();
+    await page.getByLabel('Add list').selectOption('leads');
+    const leads = page.getByRole('article', { name: 'Lead list' });
+    await leads.getByLabel('Name, row 1').fill('North Workshop');
+    const phone = leads.getByLabel('Phone, row 1');
+    await phone.fill('98765 43210');
+    await phone.press('Enter');
+    await expect(leads.getByRole('alert')).toContainText('Include + and country code.');
+    await phone.fill('+91 (98765) 43210');
+    await leads.getByLabel('Follow-up, row 1').fill('2026-12-22');
+    await expect(phone).toHaveValue('+919876543210');
+    await leads.getByLabel('Owner, row 1').selectOption({ label: 'Founder Three' });
+    await leads.getByLabel('Status, row 1').selectOption('Qualified');
+    await leads.getByLabel('Notes, row 1').fill('Send meeting notes');
+    await leads.getByLabel('Filter lead list rows').fill('missing');
+    await expect(leads.getByText('No matching rows.')).toBeVisible();
+    await leads.getByLabel('Filter lead list rows').clear();
+    await expect(page.getByText('Saved', { exact: true })).toBeVisible();
+
+    expect((await teammate.request.post('/api/auth/login', {
+      headers: { Origin: baseURL!, 'X-Forwarded-For': '192.0.2.55' },
+      data: { email: 'two@example.test', password: 'disposable-test-password' },
+    })).status()).toBe(204);
+    await teammate.goto(source);
+    await expect(teammate.getByLabel('Due date, row 1')).toHaveValue('2026-12-20');
+    await teammate.getByRole('tab', { name: 'Ideas' }).click();
+    await expect(teammate.getByLabel('Phone, row 1')).toHaveValue('+919876543210');
+    await leads.getByLabel('Status, row 1').selectOption('Follow-up');
+    await expect(teammate.getByLabel('Status, row 1')).toHaveValue('Follow-up');
+
+    const board = page.getByRole('tabpanel');
+    await board.click({ position: { x: 60, y: 110 } });
+    await page.keyboard.press('ControlOrMeta+a');
+    await page.keyboard.press('ControlOrMeta+c');
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toContain('North Workshop');
+    await openProject(page, baseURL!, 'List destination', '192.0.2.56');
+    await board.click({ position: { x: 420, y: 260 } });
+    await page.keyboard.press('ControlOrMeta+v');
+    await expect(leads.getByLabel('Name, row 1')).toHaveValue('North Workshop');
+    await teammate.goto(page.url());
+    await teammate.getByLabel('Name, row 1').fill('Destination workshop');
+    await expect(page.getByLabel('Name, row 1')).toHaveValue('Destination workshop');
+    await page.goto(source);
+    await page.getByRole('tab', { name: 'Ideas' }).click();
+    await expect(page.getByLabel('Name, row 1')).toHaveValue('North Workshop');
+    await teammate.goto(source);
+    await teammate.getByRole('tab', { name: 'Ideas' }).click();
+    await expect(teammate.getByLabel('Name, row 1')).toHaveValue('North Workshop');
+    const path = await currentCanvas(page, 'Ideas');
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    await teammate.route('**' + path, async (route) => {
+      if (route.request().method() === 'PATCH') await gate;
+      await route.continue();
+    });
+    try {
+      await teammate.getByLabel('Name, row 1').fill('Private workshop draft');
+      const accepted = page.waitForResponse((response) => response.url().endsWith(path)
+        && response.request().method() === 'PATCH' && response.ok());
+      await page.getByLabel('Notes, row 1').fill('Confirmed by both founders');
+      await accepted;
+    } finally {
+      release();
+    }
+    await expect(teammate.getByRole('alert')).toContainText('A teammate changed this canvas');
+    await expect(teammate.getByLabel('Name, row 1')).toHaveValue('Private workshop draft');
+    await teammate.getByRole('button', { name: 'Preview shared canvas' }).click();
+    await expect(teammate.getByLabel('Notes, row 1')).toHaveValue('Confirmed by both founders');
+  } finally {
+    await teammate.close();
+  }
+});
+
 test('reads the uploaded PDF and adjusts the reference pane', async ({ page, baseURL }) => {
   await openProject(page, baseURL!, 'PDF workspace');
   const pdf = page.getByRole('complementary', { name: 'Reference PDF' });
@@ -477,6 +716,10 @@ test('recovers an unsaved draft after a teammate removes its tab and the project
     await page.getByRole('button', { name: 'Text block' }).click();
     const heading = page.getByRole('textbox', { name: 'Heading' });
     await heading.fill('Unsaved ideas worth keeping');
+    const loaded = page.waitForRequest((request) => request.url().includes('/api/files/image-'));
+    await page.getByLabel('Canvas image files').setInputFiles('sam_api/samples/verification.png');
+    const imageId = new URL((await loaded).url()).pathname.split('/').at(-1);
+    await expect(page.getByRole('button', { name: '+ Image', exact: true })).toBeEnabled();
     await requested;
 
     expect((await teammate.request.post('/api/auth/login', {
@@ -508,7 +751,8 @@ test('recovers an unsaved draft after a teammate removes its tab and the project
     await board.click({ position: { x: 350, y: 180 } });
     await page.keyboard.press('ControlOrMeta+v');
     await expect(heading).toHaveValue('Unsaved ideas worth keeping');
-    await expect(page.getByText('Created by Founder One')).toBeVisible();
+    const restored = await currentCanvas(page);
+    await expect.poll(() => savedImages(page, restored)).toEqual([imageId]);
 
     await page.getByRole('button', { name: 'Sign out' }).click();
     await expect(page).toHaveURL(/\/sign-in$/);

@@ -11,7 +11,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, select, text
 from sqlalchemy.orm import sessionmaker
 
 from sam_api.auth import (
@@ -25,9 +25,16 @@ from sam_api.auth import (
     start_session,
 )
 from sam_api.canvas import canvas_routes
-from sam_api.database import StoredFile
-from sam_api.files import SAMPLE_PDF, UploadStorage, deliver_file, r2_client
-from sam_api.projects import project_routes, run_upload_cleanup
+from sam_api.database import Member, StoredFile
+from sam_api.files import (
+    SAMPLE_PDF,
+    UploadStorage,
+    deliver_file,
+    r2_client,
+    run_upload_cleanup,
+)
+from sam_api.images import image_routes
+from sam_api.projects import project_routes
 from sam_api.settings import Settings
 
 
@@ -165,6 +172,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def prototype_reference(request: Request, db: Database) -> Response:
         return file_response(SAMPLE_PDF, request, db)
 
+    @protected.get("/members")
+    def members(db: Database) -> list[MemberProfile]:
+        return [
+            MemberProfile(
+                id=member.id,
+                display_name=member.display_name,
+                avatar_color=member.avatar_color,
+            )
+            for member in db.scalars(
+                select(Member)
+                .where(Member.active)
+                .order_by(Member.display_name, Member.id)
+            )
+        ]
+
+    protected.include_router(image_routes(uploads))
     protected.include_router(project_routes(uploads))
     scene_http, scene_sockets = canvas_routes(sessions, config)
     protected.include_router(scene_http)

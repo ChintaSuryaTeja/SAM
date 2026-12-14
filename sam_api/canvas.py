@@ -19,7 +19,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker, undefer
 
 from sam_api.auth import CurrentIdentity, Database, find_identity
-from sam_api.database import Member, Project, ProjectTab
+from sam_api.canvas_lists import CanvasList
+from sam_api.database import Member, Project, ProjectTab, StoredFile
+from sam_api.images import IMAGE_ID, IMAGE_MEDIA_TYPE, IMAGE_PREFIX
 from sam_api.settings import Settings
 
 MAX_PATCH_BYTES = 2 * 1024 * 1024
@@ -36,6 +38,7 @@ TYPES = {
     "freedraw",
     "embeddable",
     "frame",
+    "image",
 }
 
 Element = dict[str, JsonValue]
@@ -63,6 +66,7 @@ def validate_element(element: Element) -> str:
     element_id = element.get("id")
     kind = element.get("type")
     groups = element.get("groupIds")
+    file_id = element.get("fileId")
     if (
         not isinstance(element_id, str)
         or not 0 < len(element_id) <= 128
@@ -83,11 +87,24 @@ def validate_element(element: Element) -> str:
         )
         or (kind == "text" and not isinstance(element.get("text"), str))
         or (
+            kind == "image"
+            and (
+                not isinstance(file_id, str)
+                or not IMAGE_ID.fullmatch(file_id)
+                or element.get("status") != "saved"
+            )
+        )
+        or (
             kind == "embeddable"
             and element.get("link") != "https://sam.invalid/canvas-card"
         )
     ):
         raise ValueError("Invalid canvas element")
+    if kind == "embeddable":
+        custom = element.get("customData")
+        card = custom.get("sam") if isinstance(custom, dict) else None
+        if isinstance(card, dict) and card.get("kind") == "list":
+            CanvasList.model_validate(card)
     return element_id
 
 
@@ -194,6 +211,23 @@ def save_changes(db: Session, room: Room, profile: Profile, patch: Patch) -> Sce
     if project is None:
         raise HTTPException(404, "Canvas tab not found")
     tab = tab_for(db, *room)
+    image_ids = {
+        cast(str, change.element["fileId"])
+        for change in patch.changes
+        if change.element["type"] == "image" and not change.element["isDeleted"]
+    }
+    if image_ids:
+        available = set(
+            db.scalars(
+                select(StoredFile.id).where(
+                    StoredFile.id.in_(image_ids),
+                    StoredFile.media_type == IMAGE_MEDIA_TYPE,
+                    StoredFile.object_key.startswith(IMAGE_PREFIX),
+                )
+            )
+        )
+        if available != image_ids:
+            raise HTTPException(422, "One or more canvas images are unavailable.")
     scene = dict(tab.scene)
     next_revision = tab.scene_revision + 1
     result: list[Record] = []

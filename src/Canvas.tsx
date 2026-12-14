@@ -4,6 +4,7 @@ import { useRef, useState } from 'react';
 import '@excalidraw/excalidraw/index.css';
 import { CanvasCard } from './CanvasCard';
 import { cardLink, getCard, updateCard, type Quote } from './scene';
+import type { Member } from './WorkspaceSession';
 
 type Props = {
   name: string;
@@ -13,6 +14,8 @@ type Props = {
   onOpenSource?: (source: Quote['source']) => void;
   onSaveError?: () => void;
   onSceneChange?: ExcalidrawProps['onChange'];
+  onPaste?: ExcalidrawProps['onPaste'];
+  members?: readonly Member[];
   onPointerUpdate?: ExcalidrawProps['onPointerUpdate'];
   onPointerDown?: ExcalidrawProps['onPointerDown'];
   onPointerUp?: ExcalidrawProps['onPointerUp'];
@@ -34,7 +37,7 @@ function readScene(storageKey: string | undefined, emptyScene: Props['emptyScene
 }
 
 export function Canvas({ name, storageKey, emptyScene, onReady, onOpenSource, onSaveError, onSceneChange,
-  onPointerUpdate, onPointerDown, onPointerUp, viewOnly }: Props) {
+  onPaste, members, onPointerUpdate, onPointerDown, onPointerUp, viewOnly }: Props) {
   const [scene] = useState(() => readScene(storageKey, emptyScene));
   const api = useRef<ExcalidrawImperativeAPI | null>(null);
   const lastSaved = useRef('');
@@ -75,8 +78,7 @@ export function Canvas({ name, storageKey, emptyScene, onReady, onOpenSource, on
       onPointerUpdate={onPointerUpdate}
       onPointerDown={onPointerDown}
       onPointerUp={onPointerUp}
-      onPaste={onSceneChange ? (data) => !data.elements?.some((element) => element.type === 'image')
-        && !data.mixedContent?.some(({ type }) => type === 'imageUrl') : undefined}
+      onPaste={onPaste}
       validateEmbeddable={(link) => link === cardLink}
       onLinkOpen={(element, event) => {
         if (element.link !== cardLink) return;
@@ -87,7 +89,7 @@ export function Canvas({ name, storageKey, emptyScene, onReady, onOpenSource, on
       renderEmbeddable={(element) => {
         const card = getCard(element);
         return card ? (
-          <CanvasCard card={card} onOpenSource={onOpenSource} readOnly={viewOnly} onChange={(updated) => {
+          <CanvasCard card={card} onOpenSource={onOpenSource} readOnly={viewOnly} members={members} onChange={(updated) => {
             if (!viewOnly && api.current) updateCard(api.current, element.id, updated);
           }} />
         ) : null;

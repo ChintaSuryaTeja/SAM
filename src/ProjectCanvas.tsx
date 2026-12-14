@@ -1,8 +1,11 @@
+import { viewportCoordsToSceneCoords } from '@excalidraw/excalidraw';
 import type { ExcalidrawImperativeAPI } from '@excalidraw/excalidraw/types';
-import { useEffect, useState, useSyncExternalStore, type CSSProperties } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
 import { Canvas } from './Canvas';
 import { projectDraftPrefix } from './canvasDrafts';
+import { listTemplates, newList } from './canvasLists';
 import { CanvasSync, type CanvasStatus, type Scene } from './canvasSync';
+import { useProjectImages } from './projectImages';
 import { addCard, addSticky, emptyScene } from './scene';
 import type { Member } from './WorkspaceSession';
 import { workspaceTabId, type WorkspaceTab } from './WorkspaceTabs';
@@ -14,7 +17,7 @@ const colors = [
   { label: 'Blue', value: '#bcdcf8' },
 ];
 
-type Props = { projectId: string; tab: WorkspaceTab; member: Member; csrfToken: string };
+type Props = { projectId: string; tab: WorkspaceTab; member: Member; members: Member[]; csrfToken: string };
 
 export function ProjectCanvas(props: Props) {
   const { projectId, tab } = props;
@@ -59,11 +62,13 @@ export function ProjectCanvas(props: Props) {
   return <LiveProjectCanvas {...props} scene={result} path={path} />;
 }
 
-function LiveProjectCanvas({ projectId, tab, member, csrfToken, scene, path }: Props & { scene: Scene; path: string }) {
+function LiveProjectCanvas({ projectId, tab, member, members, csrfToken, scene, path }: Props & { scene: Scene; path: string }) {
   const [status, setStatus] = useState<CanvasStatus>();
   const [api, setApi] = useState<ExcalidrawImperativeAPI>();
   const [color, setColor] = useState(colors[0].value);
   const [feedback, setFeedback] = useState('');
+  const picker = useRef<HTMLInputElement>(null);
+  const board = useRef<HTMLDivElement>(null);
   const [sync] = useState(() => new CanvasSync(
     path, csrfToken, member, projectDraftPrefix(member.id, projectId) + tab.id, tab.name, scene, setStatus,
   ));
@@ -85,7 +90,25 @@ function LiveProjectCanvas({ projectId, tab, member, csrfToken, scene, path }: P
   }
 
   const selected = status?.selected;
-  const readOnly = status?.showingShared || status?.removed;
+  const readOnly = !!(status?.showingShared || status?.removed);
+  const images = useProjectImages(api, csrfToken, readOnly);
+  const insertImages = useRef(images.insert);
+  insertImages.current = images.insert;
+  useEffect(() => {
+    function pasteImages(event: ClipboardEvent) {
+      const target = event.target;
+      const files = event.clipboardData?.files;
+      if (!files?.length || !(target instanceof HTMLElement)) return;
+      if (target.closest('input, textarea, select, [contenteditable="true"], [role="dialog"]')) return;
+      if (!board.current?.contains(target) && target !== document.body) return;
+      if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      void insertImages.current([...files]);
+    }
+    document.addEventListener('paste', pasteImages, true);
+    return () => document.removeEventListener('paste', pasteImages, true);
+  }, []);
   return <>
     <div className="canvas-controls" aria-label="Shared canvas controls">
       <div className="canvas-insert">
@@ -101,6 +124,23 @@ function LiveProjectCanvas({ projectId, tab, member, csrfToken, scene, path }: P
           onClick={() => { if (api) addCard(api, { kind: 'text', heading: 'Heading', emphasis: 'Bold text', bullet: 'List item' }); }}>
           + Text block
         </button>
+        <button type="button" className="secondary-button" disabled={!api || readOnly || images.uploading}
+          onClick={() => picker.current?.click()}>{images.uploading ? 'Adding image…' : '+ Image'}</button>
+        <input ref={picker} type="file" aria-label="Canvas image files" accept="image/jpeg,image/png,image/webp" multiple hidden
+          onChange={(event) => {
+            const files = [...(event.target.files ?? [])];
+            event.target.value = '';
+            void images.insert(files);
+          }} />
+        <select className="secondary-button" aria-label="Add list" disabled={!api || readOnly} value=""
+          onChange={(event) => {
+            const template = event.target.value;
+            if (api && (template === 'checklist' || template === 'leads')) addCard(api, newList(template));
+          }}>
+          <option value="" disabled>+ List</option>
+          <option value="checklist">{listTemplates.checklist}</option>
+          <option value="leads">{listTemplates.leads}</option>
+        </select>
         <button className="secondary-button" disabled={!api}
           onClick={() => api?.scrollToContent(undefined, { fitToViewport: true, viewportZoomFactor: 0.82, maxZoom: 1 })}>
           Fit view
@@ -137,23 +177,33 @@ function LiveProjectCanvas({ projectId, tab, member, csrfToken, scene, path }: P
       </div>}
       {feedback && <p role="status">{feedback}</p>}
     </div>}
-    <div className="canvas shared-canvas" id="workspace-canvas" role="tabpanel" aria-labelledby={workspaceTabId(tab.id)}
+    {(images.feedback || images.missing) && <div className="canvas-recovery">
+      {images.feedback && <p role="alert">{images.feedback}</p>}
+      {images.missing && <div className="canvas-recovery-actions">
+        <p role="status">Some images could not load.</p>
+        <button type="button" className="secondary-button" onClick={images.retry}>Retry images</button>
+      </div>}
+    </div>}
+    <div className="canvas shared-canvas" ref={board} id="workspace-canvas" role="tabpanel" aria-labelledby={workspaceTabId(tab.id)}
+      data-list-selected={status?.listSelected || undefined}
       onPointerLeave={() => sync.pointer(null)} onPointerCancel={() => sync.gesture(false)}
+      onDragOverCapture={(event) => {
+        if (!event.dataTransfer.types.includes('Files')) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = readOnly || images.uploading ? 'none' : 'copy';
+      }}
       onDropCapture={(event) => {
         if (!event.dataTransfer.files.length) return;
         event.preventDefault();
         event.stopPropagation();
-        setFeedback('Files can’t be added to shared canvases yet.');
-      }}
-      onPasteCapture={(event) => {
-        if (!event.clipboardData.files.length) return;
-        event.preventDefault();
-        event.stopPropagation();
-        setFeedback('Images can’t be added to shared canvases yet.');
+        if (!api) return;
+        const point = viewportCoordsToSceneCoords({ clientX: event.clientX, clientY: event.clientY }, api.getAppState());
+        void images.insert([...event.dataTransfer.files], point);
       }}>
       <Canvas name={tab.name} emptyScene={() => ({ ...emptyScene(), elements: sync.initialElements() })}
         onReady={(instance) => { sync.attach(instance); setApi(instance); }}
-        onSceneChange={sync.changed} onPointerUpdate={({ pointer }) => sync.pointer(pointer)}
+        onSceneChange={(elements, state) => { sync.changed(elements, state); images.hydrate(elements); }}
+        onPaste={images.paste} members={members} onPointerUpdate={({ pointer }) => sync.pointer(pointer)}
         onPointerDown={() => sync.gesture(true)} onPointerUp={() => sync.gesture(false)}
         viewOnly={readOnly} />
       <RemoteCursors sync={sync} />

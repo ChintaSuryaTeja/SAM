@@ -1,21 +1,32 @@
 import type { KeyboardEvent, PointerEvent } from 'react';
-import { reference, type Card, type Checklist, type Quote } from './scene';
+import { CanvasListCard } from './CanvasListCard';
+import { listTemplates } from './canvasLists';
+import { reference, type Card, type CardUpdate, type Checklist, type Quote } from './scene';
+import type { Member } from './WorkspaceSession';
 
 type Props = {
   card: Card;
   readOnly?: boolean;
-  onChange: (card: Card) => void;
+  members?: readonly Member[];
+  onChange: (update: CardUpdate) => void;
   onOpenSource?: (source: Quote['source']) => void;
 };
 
 function keepInputOnCard(event: KeyboardEvent | PointerEvent): void {
-  if (event.target instanceof HTMLElement && event.target.closest('button, input')) {
+  if (event.target instanceof HTMLElement && event.target.closest('button, input, select')) {
     event.stopPropagation();
   }
 }
 
-export function CanvasCard({ card, readOnly, onChange, onOpenSource }: Props) {
+export function CanvasCard({ card, readOnly, members = [], onChange, onOpenSource }: Props) {
   const bindings = { onPointerDown: keepInputOnCard, onKeyDown: keepInputOnCard };
+
+  if (card.kind === 'list') {
+    return <article className="canvas-card list-card" aria-label={listTemplates[card.template]} {...bindings}>
+      <CanvasListCard card={card} readOnly={readOnly} members={members}
+        onChange={(update) => onChange((current) => current.kind === 'list' ? update(current) : current)} />
+    </article>;
+  }
 
   if (card.kind === 'quote') {
     return (

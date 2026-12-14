@@ -6,6 +6,7 @@ import {
   type CanvasChange as Change, type CanvasDraft as Draft,
 } from './canvasDrafts';
 import type { Member } from './WorkspaceSession';
+import { getCard } from './scene';
 
 type Element = ExcalidrawElement;
 type Point = { x: number; y: number };
@@ -31,6 +32,7 @@ export type CanvasStatus = {
   importAvailable: boolean;
   showingShared: boolean;
   members: Member[];
+  listSelected: boolean;
   selected?: Record;
 };
 
@@ -604,6 +606,9 @@ export class CanvasSync {
     }
     const storageWarning = this.removed ? this.message + ' Browser storage is unavailable. Copy your draft before closing this tab.'
       : 'Browser storage is unavailable. Keep this tab open until your changes are saved.';
+    const selectedId = this.selectedId ?? '';
+    const record = this.records.get(selectedId);
+    const element = this.pending.get(selectedId)?.element ?? record?.element;
     const status: CanvasStatus = {
       connected: this.connected,
       status: this.removed ? 'Tab removed' : this.conflict ? 'Draft needs review' : this.saving ? 'Saving…'
@@ -617,7 +622,8 @@ export class CanvasSync {
       importAvailable: !this.removed && this.revision === 0 && this.pending.size === 0 && this.legacy.length > 0,
       showingShared: this.showingShared,
       members: [...teammates.values()],
-      selected: this.records.get(this.selectedId ?? ''),
+      listSelected: !!element && getCard(element)?.kind === 'list',
+      selected: record,
     };
     const key = JSON.stringify({ ...status, selected: status.selected?.revision + '/' + this.selectedId });
     if (key !== this.lastStatus) {

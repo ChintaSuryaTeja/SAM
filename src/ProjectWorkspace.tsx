@@ -7,6 +7,7 @@ import { ReferencePane } from './ReferencePane';
 import { RemovedCanvasDrafts } from './RemovedCanvasDrafts';
 import { Wordmark } from './SignIn';
 import { WorkspaceTabs, workspaceTabId, type WorkspaceTab } from './WorkspaceTabs';
+import type { Member } from './WorkspaceSession';
 import './workspace.css';
 
 type TabChange =
@@ -91,12 +92,31 @@ export default function ProjectWorkspace({ initialProject, member, csrfToken }: 
   const [pdfOpen, setPdfOpen] = useState(true);
   const [preferredWidth, setPreferredWidth] = useState(30);
   const [workspaceWidth, setWorkspaceWidth] = useState(0);
+  const [members, setMembers] = useState<Member[]>([member]);
   const workspace = useRef<HTMLDivElement>(null);
   const pdfFile = useMemo(() => ({ title: project.pdf_title, url: project.pdf_url }), [project.pdf_title, project.pdf_url]);
   const currentTab = project.tabs.find((tab) => tab.id === active);
   const minWidth = workspaceWidth > 740 ? Math.ceil(270 / workspaceWidth * 100) : 20;
   const maxWidth = workspaceWidth > 740 ? Math.min(65, Math.floor((workspaceWidth - 369) / workspaceWidth * 100)) : 65;
   const width = Math.max(minWidth, Math.min(maxWidth, preferredWidth));
+
+  useEffect(() => {
+    const controller = new AbortController();
+    async function loadMembers() {
+      try {
+        const response = await fetch('/api/members', { signal: controller.signal });
+        if (response.ok) setMembers(await response.json() as Member[]);
+      } catch {
+        // The current founder can still work during a connection loss.
+      }
+    }
+    void loadMembers();
+    window.addEventListener('online', loadMembers);
+    return () => {
+      controller.abort();
+      window.removeEventListener('online', loadMembers);
+    };
+  }, []);
 
   useEffect(() => {
     if (!workspace.current) return;
@@ -203,7 +223,7 @@ export default function ProjectWorkspace({ initialProject, member, csrfToken }: 
           </div>
           <RemovedCanvasDrafts prefix={projectDraftPrefix(member.id, project.id)} tabs={project.tabs} />
           {currentTab && <ProjectCanvas key={currentTab.id} projectId={project.id} tab={currentTab}
-            member={member} csrfToken={csrfToken} />}
+            member={member} members={members} csrfToken={csrfToken} />}
         </section>
       </div>
       {dialog && <TabDialog dialog={dialog} tabs={project.tabs} onChange={editTabs} onDismiss={() => setDialog(undefined)} />}

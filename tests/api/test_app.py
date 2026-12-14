@@ -26,10 +26,9 @@ from sam_api.database import (
     ProjectTab,
     StoredFile,
 )
-from sam_api.files import SAMPLE_FOLDER, UploadStorage, r2_client
+from sam_api.files import SAMPLE_FOLDER, UploadStorage, clean_uploads, r2_client
 from sam_api.main import create_app
 from sam_api.manage import revoke_sessions
-from sam_api.projects import clean_uploads
 from sam_api.settings import Settings
 from tests.support import TEST_MEMBERS, TEST_PASSWORD, migrated_test_schema
 
@@ -677,6 +676,90 @@ async def test_pdf_validation_and_image_only_documents(
 
 
 @pytest.mark.anyio
+async def test_canvas_image_conversion_access_and_retry(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    endpoint = "/api/canvas-images"
+    source = BytesIO()
+    with Image.new("RGBA", (3000, 1500), (40, 100, 180, 90)) as image:
+        exif = image.getexif()
+        exif[274] = 6
+        exif[270] = "Private metadata"
+        image.save(source, "PNG", exif=exif)
+    original = source.getvalue()
+    async with browser(settings) as client, browser(settings) as teammate:
+        assert (await client.post(endpoint, content=original)).status_code == 401
+        assert (await client.get("/api/members")).status_code == 401
+        headers = await mutation_headers(client)
+        assert (await client.post(endpoint, content=original)).status_code == 403
+        assert (
+            await client.post(endpoint, content=b"not an image", headers=headers)
+        ).status_code == 422
+        with monkeypatch.context() as patch:
+            patch.setattr("sam_api.images.MAX_IMAGE_BYTES", 32)
+            assert (
+                await client.post(endpoint, content=original, headers=headers)
+            ).status_code == 413
+        with monkeypatch.context() as patch:
+            patch.setattr("sam_api.images.MAX_IMAGE_PIXELS", 100)
+            assert (
+                await client.post(endpoint, content=original, headers=headers)
+            ).status_code == 413
+        assert list(settings.upload_dir.rglob("*.webp")) == []
+
+        first, repeated = await gather(
+            client.post(endpoint, content=original, headers=headers),
+            client.post(endpoint, content=original, headers=headers),
+        )
+        assert first.status_code == repeated.status_code == 201
+        assert repeated.json() == first.json()
+        assert (first.json()["width"], first.json()["height"]) == (1024, 2048)
+        assert len(list(settings.upload_dir.rglob("*.webp"))) == 1
+        image_url = f"/api/files/{first.json()['id']}"
+        assert (await teammate.get(image_url)).status_code == 401
+        assert (await log_in(teammate, TEST_MEMBERS[1][0])).status_code == 204
+        roster = (await teammate.get("/api/members")).json()
+        assert {row["display_name"] for row in roster} == {
+            entry[1] for entry in TEST_MEMBERS
+        }
+        assert all(set(row) == {"id", "display_name", "avatar_color"} for row in roster)
+        encoded = await teammate.get(image_url)
+        assert encoded.headers["content-type"] == "image/webp"
+        assert encoded.headers["cache-control"] == "no-store"
+        with Image.open(BytesIO(encoded.content)) as image:
+            assert image.format == "WEBP"
+            assert image.mode == "RGBA"
+            assert image.getchannel("A").getextrema() == (90, 90)
+            assert not image.getexif()
+
+        save = UploadStorage.save
+
+        def broken_save(
+            storage: UploadStorage, key: str, file: BytesIO, media_type: str
+        ) -> None:
+            save(storage, key, file, media_type)
+            raise OSError("Simulate a failed write after bytes reach storage")
+
+        with BytesIO() as another, Image.new("RGB", (2, 2), "red") as image:
+            image.save(another, "PNG")
+            monkeypatch.setattr(UploadStorage, "save", broken_save)
+            assert (
+                await client.post(endpoint, content=another.getvalue(), headers=headers)
+            ).status_code == 502
+        assert len(list(settings.upload_dir.rglob("*.webp"))) == 1
+        with Session(create_engine(settings.database_url)) as db:
+            assert not db.scalars(select(PendingUpload)).all()
+            assert (
+                len(
+                    db.scalars(
+                        select(StoredFile).where(StoredFile.media_type == "image/webp")
+                    ).all()
+                )
+                == 1
+            )
+
+
+@pytest.mark.anyio
 async def test_database_failure_removes_uploaded_bytes(
     settings: Settings, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -772,6 +855,34 @@ async def test_r2_upload_and_cleanup_retry(
                 {"Bucket": "sam-test", "Key": record.object_key},
             )
             assert (await client.get(created.json()["pdf_url"])).content == source
+
+            stub.add_response("put_object", {}, {**put, "ContentType": "image/webp"})
+            uploaded = await client.post(
+                "/api/canvas-images",
+                content=(SAMPLE_FOLDER / "verification.png").read_bytes(),
+                headers=headers,
+            )
+            assert uploaded.status_code == 201
+            with Session(engine) as db:
+                image_record = db.get(StoredFile, uploaded.json()["id"])
+                assert image_record and image_record.object_key.startswith(
+                    "canvas-images/"
+                )
+                assert db.scalars(select(PendingUpload)).all() == []
+            with BytesIO() as output, Image.new("RGB", (2, 2), "green") as image:
+                image.save(output, "WEBP")
+                webp = output.getvalue()
+            stub.add_response(
+                "get_object",
+                {
+                    "Body": StreamingBody(BytesIO(webp), len(webp)),
+                    "ContentLength": len(webp),
+                },
+                {"Bucket": "sam-test", "Key": image_record.object_key},
+            )
+            delivery = await client.get(f"/api/files/{image_record.id}")
+            assert delivery.headers["content-type"] == "image/webp"
+            assert delivery.content == webp
         stub.assert_no_pending_responses()
     storage.close()
     engine.dispose()
